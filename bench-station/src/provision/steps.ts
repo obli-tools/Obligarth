@@ -182,6 +182,8 @@ export const HIDE_MARKER = '/data/local/tmp/obligarth-bench-hidden';
 /** AccountManager drops the authenticator of a disabled app on PACKAGE_CHANGED, asynchronously: read every 300 ms, 3 s at
  *  most, before `dpm` (whose answer decides anyway). */
 const HIDE_SETTLE_READS = 10;
+/** Rounds of apps that take an account type over once its first app is disabled (shared user: Word, Excel, PowerPoint). */
+const TAKEOVER_ROUNDS = 6;
 
 /** A local code turned into one the server accepts for a result (BENCH_ERROR_CODES), `internal` otherwise. */
 export function serverErrorCode(code: string): string {
@@ -1082,11 +1084,31 @@ export class ProvisionRun {
   private async hideAccounts(apps: string[]): Promise<void> {
     const a = this.preflight!.accounts;
     if (!(await this.writeMarker(apps))) throw this.hideFailed('accounts_marker_failed');
+    await this.disableForAccounts(apps, a.owners);
+    // 28/11/2026 (field, a J7 with Word, Excel and PowerPoint): an account type several apps carry (one shared user)
+    // is taken over by another of them once the first is disabled. That one is disabled too (marker first), at most
+    // TAKEOVER_ROUNDS rounds; an app the station never disables, or too many: left as is, dpm then says accounts_still_seen.
+    const types = new Set(a.types);
+    for (let round = 0; round < TAKEOVER_ROUNDS; round++) {
+      const owners = parseAccounts((await this.sh(['dumpsys', 'account'])).stdout).owners;
+      const next = [...new Set(Object.entries(owners).filter(([t, p]) => types.has(t) && !this.hidden.includes(p)).map(([, p]) => p))].sort();
+      if (!next.length) return;
+      if (this.hidden.length + next.length > 16
+        || next.some((p) => !PACKAGE_RE.test(p) || p.length > 128 || isProtectedPackage(p) || this.hideRefused.has(p))) return;
+      if (!(await this.writeMarker([...this.hidden, ...next]))) throw this.hideFailed('accounts_marker_failed');
+      await this.disableForAccounts(next, owners);
+    }
+  }
+
+  /** Disables [apps] (counted as hidden before the command), journaled with the account types [owners] gives them; a
+   *  refusal stops (hideFailed); then waits until AccountManager no longer registers their authenticators. */
+  private async disableForAccounts(apps: string[], owners: Record<string, string>): Promise<void> {
+    const a = this.preflight!.accounts;
     for (const pkg of apps) {
       this.hidden.push(pkg);
       const r = await this.sh(['pm', 'disable-user', '--user', '0', pkg]);
       const ok = parsePmNewState(`${r.stdout}\n${r.stderr}`, pkg) === 'disabled';
-      const types = a.types.filter((t) => a.owners[t] === pkg && ACCOUNT_TYPE_RE.test(t)).slice(0, 16);
+      const types = a.types.filter((t) => owners[t] === pkg && ACCOUNT_TYPE_RE.test(t)).slice(0, 16);
       this.journal({
         step: 'role', status: ok ? 'warn' : 'failed', at: this.d.api.nowIso(), code: ok ? 'account_app_disabled' : 'account_app_disable_refused',
         detail: { packages: [pkg], ...(types.length ? { accountTypes: types } : {}) },
