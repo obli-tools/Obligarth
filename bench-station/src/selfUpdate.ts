@@ -8,7 +8,7 @@ import { codeSigningAdmitted, CODE_SIGNING_PINS } from './pins';
 
 /**
  * Obligarth bench station — its own update (lot BANC §5.8), ported from the bench of Obliwan (itself from Obliance's
- * agent): `GET /api/bench/version` at start, every 20 minutes and on a change of URL (8 s, never an exception); the
+ * agent): `GET /api/bench/version` at start, every minute and on a change of URL (8 s, never an exception); the
  * file name is a CONSTANT (`obligarth-bench.msi`, never one the server names); the download (300 s) goes into a fresh
  * `mkdtemp` directory with `wx`; Content-Length, then SHA-256 (no hash: refused).
  *

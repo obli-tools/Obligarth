@@ -801,6 +801,12 @@ export function createBenchApp(deps: BenchAppDeps = {}): BenchApp {
       json(res, 200, { history: await history.today() });
       return;
     }
+    if (method === 'POST' && path === '/api/update/check') {
+      await readJsonBody(req);
+      await checkUpdate();
+      json(res, 200, { update: update ? { available: update.available, current: update.current } : null });
+      return;
+    }
     if (method === 'POST' && path === '/api/update/apply') {
       await readJsonBody(req);
       if (busyCards().length || board.values().some((c) => c.run.tone === 'act' || c.run.tone === 'wait')) throw new HttpError(409, 'busy');
@@ -844,7 +850,8 @@ export function createBenchApp(deps: BenchAppDeps = {}): BenchApp {
   if (background) {
     void refresh('fresh').finally(scheduleGate);
     setTimeout(() => void checkUpdate(), 2_000).unref?.();
-    updateTimer = setInterval(() => void checkUpdate(), 20 * 60_000);
+    // Every minute (owner request of 28/11/2026): a new station is offered as soon as it is published.
+    updateTimer = setInterval(() => void checkUpdate(), 60_000);
     updateTimer.unref?.();
     // Steps the server did not receive (it was unreachable) are sent again when it answers (§6.8).
     flushTimer = setInterval(() => {

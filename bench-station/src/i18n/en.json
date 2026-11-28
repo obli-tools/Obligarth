@@ -152,6 +152,7 @@
   "bench.hint.identity_conflict": "A device of the tenant managed by another channel has this serial.",
   "bench.update.available": "Version {{version}} of the station is available.",
   "bench.update.apply": "Update",
+  "bench.update.check": "Check for a new version",
   "bench.history.title": "Today on this station",
   "bench.history.empty": "Nothing yet today.",
   "bench.history.time": "Time",

@@ -99,7 +99,7 @@ a{color:var(--accent)}
   <h1 id="title">Obligarth Bench</h1>
   <span id="phase" class="pill t-idle"></span>
   <span class="grow"></span>
-  <span class="muted" id="ver"></span>
+  <span class="muted" id="ver" data-action="update-check" style="cursor:pointer"></span>
   <button id="lang" data-action="lang"></button>
 </header>
 <main>
@@ -145,6 +145,7 @@ function renderHeader() {
   document.getElementById('title').textContent = t('bench.app.title') || 'Obligarth Bench';
   document.title = (t('bench.app.title') || 'Obligarth Bench');
   document.getElementById('ver').textContent = 'v' + VERSION;
+  document.getElementById('ver').title = t('bench.update.check') || 'Check for a new version';
   document.getElementById('lang').textContent = lang === 'fr' ? 'English' : 'Français';
   document.getElementById('histTitle').textContent = t('bench.history.title') || 'Today on this station';
   const ph = document.getElementById('phase');
@@ -566,6 +567,8 @@ document.addEventListener('click', (ev) => {
   if (action === 'adb-install') act(() => api('/api/adb/install', { method: 'POST', body: { accept: true } }));
   if (action === 'adb-zip') act(() => api('/api/adb/install', { method: 'POST', body: { accept: true, zipPath: document.getElementById('zipPath').value } }));
   if (action === 'stop-conflicts' && confirm(t('bench.adb.stopConfirm') || 'Stop the other ADB processes?')) act(() => api('/api/adb/stop-conflicts', { method: 'POST', body: { confirm: true } }));
+  // A click on the version number looks for a new station now (owner request of 28/11/2026).
+  if (action === 'update-check') act(() => api('/api/update/check', { method: 'POST', body: {} }));
   if (action === 'update') act(() => api('/api/update/apply', { method: 'POST', body: {} }));
   if (action === 'site-pick') { pickSite(serial, el.dataset.site); return; }
   // The client and the target are lists to click, like the sites (no native control in the suite's pages).

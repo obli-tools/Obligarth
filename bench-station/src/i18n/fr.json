@@ -152,6 +152,7 @@
   "bench.hint.identity_conflict": "Un appareil du tenant géré par un autre canal porte ce numéro.",
   "bench.update.available": "La version {{version}} de la station est disponible.",
   "bench.update.apply": "Mettre à jour",
+  "bench.update.check": "Rechercher une nouvelle version",
   "bench.history.title": "Aujourd'hui sur cette station",
   "bench.history.empty": "Rien encore aujourd'hui.",
   "bench.history.time": "Heure",
