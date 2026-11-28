@@ -458,7 +458,14 @@ function renderCard(c) {
   if (c.appsProof) h += '<div class="muted">' + esc(t('bench.cards.appsProof', { pairs: c.appsProof.serialPairs, androidId: t('bench.cards.proof.' + c.appsProof.androidId) || c.appsProof.androidId }) || '') + '</div>';
   // Owner request of 28/11/2026: the phone reaches the server by its own Wi-Fi (the enrollment, the policy): a
   // reminder before the start (removing the former MDM may also remove the store's network it had set).
-  if (!c.provisioningId && !c.busy && c.outcome === 'open') h += '<div class="banner">' + esc(t('bench.cards.wifiFirst') || 'First connect the phone to Wi-Fi (Settings > Connections > Wi-Fi): it reaches the server through it.') + '</div>';
+  if (!c.provisioningId && !c.busy && c.outcome === 'open') {
+    // 29/11/2026: the Wi-Fi of the bench room, set on this page (its name only, never a password).
+    const wifi = state.benchWifi ? [state.benchWifi] : [];
+    h += '<div class="banner">' + esc(t('bench.cards.wifiFirst') || 'First connect the phone to Wi-Fi (Settings > Connections > Wi-Fi): it reaches the server through it.');
+    if (wifi.length) h += '<br><b>' + esc(t('bench.cards.wifiNetwork', { ssid: wifi[0] }) || ('Network of the bench: ' + wifi[0])) + '</b> <a href="#" data-action="bench-wifi">' + esc(t('bench.cards.wifiEdit') || 'change') + '</a>';
+    else h += '<br><a href="#" data-action="bench-wifi">' + esc(t('bench.cards.wifiSet') || 'Enter the name of the bench Wi-Fi') + '</a>';
+    h += '</div>';
+  }
   if (!c.provisioningId && !c.busy && c.outcome === 'open' && c.mode !== 'apps') h += renderChooser(c, draftOf(c.serial)) + renderCompleteApps(c);
   h += '<ul class="steps">' + c.steps.map((s) => '<li class="s-' + esc(s.status) + '" title="' + esc(s.code ? (t('bench.code.' + s.code) || s.code) : '') + '"><span class="dot"></span>' + esc(stepLabel(s.id)) + '</li>').join('') + '</ul>';
   h += renderApps(c);
@@ -571,6 +578,13 @@ document.addEventListener('click', (ev) => {
   if (action === 'adb-zip') act(() => api('/api/adb/install', { method: 'POST', body: { accept: true, zipPath: document.getElementById('zipPath').value } }));
   if (action === 'stop-conflicts' && confirm(t('bench.adb.stopConfirm') || 'Stop the other ADB processes?')) act(() => api('/api/adb/stop-conflicts', { method: 'POST', body: { confirm: true } }));
   // A click on the version number looks for a new station now (owner request of 28/11/2026).
+  // The Wi-Fi of the bench room (29/11/2026): its name only, kept on this PC.
+  if (action === 'bench-wifi') {
+    ev.preventDefault();
+    const v = prompt(t('bench.cards.wifiPrompt') || 'Name (SSID) of the bench Wi-Fi (empty: none). Never its password.', state.benchWifi || '');
+    if (v !== null) act(() => api('/api/bench-wifi', { method: 'POST', body: { ssid: v } }));
+    return;
+  }
   if (action === 'update-check') act(() => api('/api/update/check', { method: 'POST', body: {} }));
   if (action === 'update') act(() => api('/api/update/apply', { method: 'POST', body: {} }));
   if (action === 'site-pick') { pickSite(serial, el.dataset.site); return; }

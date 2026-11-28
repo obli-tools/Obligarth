@@ -17,7 +17,7 @@ import { isDevBuild, loadBenchConfig, normaliseBenchUrl, type BenchConfig, type 
 import { defaultProtector, type Protector } from './dpapi';
 import { HistoryStore, type HistoryEntry } from './history';
 import { flashWindow, logError } from './native';
-import { adbHomeDir, apkCacheDir, historyFile, localDataDir, platformToolsDir, stationFile } from './paths';
+import { adbHomeDir, apkCacheDir, benchWifiFile, historyFile, localDataDir, platformToolsDir, stationFile } from './paths';
 import { agentSignerPin } from './pins';
 import { GateError, ProvisionRun, type Choice, type ProvisionTiming } from './provision/steps';
 import { anonymise, truncateSerial } from './redact';
@@ -26,6 +26,19 @@ import { SlotBoard, MAX_CARDS } from './slots';
 import { BenchStation, StationStore, STATION_POLL_APPROVED_MS, STATION_POLL_PENDING_MS, STATION_POLL_UNREACHABLE_MS, type StationStatus } from './station';
 import { renderPage } from './ui';
 import { WindowWatch, type WindowMode } from './window';
+
+// Owner request of 29/11/2026: the Wi-Fi of the bench room (its SSID only, never a password), named in the reminder
+// « connect the phone to the Wi-Fi first » of each card; set on the page, kept per user on this PC.
+// eslint-disable-next-line no-control-regex
+const SSID_CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
+export function normaliseSsid(v: unknown): string | null {
+  if (typeof v !== 'string') return null;
+  const s = v.trim();
+  return s && Buffer.byteLength(s, 'utf8') <= 32 && !SSID_CONTROL.test(s) ? s : null;
+}
+function readBenchWifi(file: string): string | null {
+  try { return normaliseSsid((JSON.parse(readFileSync(file, 'utf8')) as { ssid?: unknown }).ssid); } catch { return null; }
+}
 
 /**
  * Obligarth bench station — the local application (lot BANC §5.2, §5.3): a loopback HTTP server (127.0.0.1, port 0)
@@ -172,6 +185,8 @@ export function createBenchApp(deps: BenchAppDeps = {}): BenchApp {
   const protector = deps.protector ?? defaultProtector();
   const store = deps.stationStore ?? new StationStore(stationFile(env), protector);
   const history = deps.history ?? new HistoryStore(historyFile(env), protector);
+  const wifiFile = benchWifiFile(env);
+  let benchWifi = readBenchWifi(wifiFile);
   const token = randomBytes(24).toString('hex');
   const watch = deps.watch ?? new WindowWatch();
   const hooks = deps.hooks ?? {};
@@ -514,6 +529,7 @@ export function createBenchApp(deps: BenchAppDeps = {}): BenchApp {
         keyLocation: keyLoc, conflict, smartSwitch, samsungDriver, dataDir: localDataDir(env), usbUnseen,
       },
       pinPresent: pin !== null,
+      benchWifi,
       update: update ? { available: update.available, current: update.current } : null,
       cards: board.size,
       maxCards: MAX_CARDS,
@@ -799,6 +815,18 @@ export function createBenchApp(deps: BenchAppDeps = {}): BenchApp {
     }
     if (method === 'GET' && path === '/api/history/today') {
       json(res, 200, { history: await history.today() });
+      return;
+    }
+    if (method === 'POST' && path === '/api/bench-wifi') {
+      const body = await readJsonBody(req) as { ssid?: unknown };
+      const raw = typeof body.ssid === 'string' ? body.ssid.trim() : '';
+      const ssid = raw ? normaliseSsid(raw) : null;
+      if (raw && !ssid) throw new HttpError(400, 'bad_ssid');
+      mkdirSync(localDataDir(env), { recursive: true });
+      writeFileSync(wifiFile, JSON.stringify({ ssid }), 'utf8');
+      benchWifi = ssid;
+      changed();
+      json(res, 200, { benchWifi });
       return;
     }
     if (method === 'POST' && path === '/api/update/check') {

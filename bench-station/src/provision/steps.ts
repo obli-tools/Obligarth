@@ -131,7 +131,8 @@ export interface ProvisionTiming {
   stateEvery: number;
 }
 
-export const DEFAULT_TIMING: ProvisionTiming = { enrollMs: 180_000, pollMs: 3_000, verifyMs: 180_000, stateEvery: 2 };
+// 29/11/2026 (field report: 3 minutes were too short, the wait timed out on every phone): 10 minutes to enroll and to verify.
+export const DEFAULT_TIMING: ProvisionTiming = { enrollMs: 600_000, pollMs: 3_000, verifyMs: 600_000, stateEvery: 2 };
 
 export interface ProvisionDeps {
   runner: AdbRunner;
@@ -1207,6 +1208,9 @@ export class ProvisionRun {
     // Every role (1.5.1): the owner's kiosk draws its « back to the kiosk » button over the apps of the tiles, and an
     // owner cannot grant itself this permission on Android 7 to 8.1.
     cmds.push(['appops', 'set', PKG, 'SYSTEM_ALERT_WINDOW', 'allow']);
+    // 29/11/2026 (field reports): a former MDM leaves the automatic time off and the clock in 2016; TLS then refuses the
+    // server's certificate (« Unacceptable certificate ») and the enrollment never ends. The network time again.
+    cmds.push(['settings', 'put', 'global', 'auto_time', '1'], ['settings', 'put', 'global', 'auto_time_zone', '1']);
     if (this.roleChosen === 'device_admin') {
       if (sdk <= 25) cmds.push(['settings', 'put', 'secure', 'install_non_market_apps', '1']);
       else cmds.push(['appops', 'set', PKG, 'REQUEST_INSTALL_PACKAGES', 'allow']);
@@ -1216,7 +1220,31 @@ export class ProvisionRun {
       const r = await this.sh(c);
       if (r.code !== 0 || /Exception|Error|Unknown/i.test(r.stdout + r.stderr)) failed++;
     }
+    // The clock (29/11/2026): forced to the network time and checked against this PC's before the enrollment.
+    const clockOk = await this.forceClock();
+    if (!clockOk) { this.mark('prepare', 'warn', 'clock_wrong', { counts: { commands: cmds.length, failed } }); return; }
     this.mark('prepare', failed ? 'warn' : 'ok', failed ? 'partial' : null, { counts: { commands: cmds.length, failed } });
+  }
+
+  /** The phone's clock within 10 minutes of this PC's: auto_time switched off and on again (a fresh network time),
+   *  then read every 5 s for a minute. An unreadable date decides nothing (true). */
+  private async forceClock(): Promise<boolean> {
+    const skew = async (): Promise<number | null> => {
+      const r = await this.sh(['date', '+%s']);
+      const s = Number((r.stdout || '').trim());
+      return r.code === 0 && Number.isFinite(s) && s > 0 ? Math.abs(s * 1000 - Date.now()) : null;
+    };
+    const first = await skew();
+    if (first === null || first < 600_000) return true;
+    await this.sh(['settings', 'put', 'global', 'auto_time', '0']);
+    await this.sh(['settings', 'put', 'global', 'auto_time', '1']);
+    await this.sh(['settings', 'put', 'global', 'auto_time_zone', '1']);
+    for (let i = 0; i < 12; i++) {
+      await this.sleep(5_000);
+      const s = await skew();
+      if (s === null || s < 600_000) return true;
+    }
+    return false;
   }
 
   // ── configure (the secret) ─────────────────────────────────────────────

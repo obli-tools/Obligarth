@@ -12,6 +12,7 @@ import { join } from 'node:path';
  *   apk-cache\                the agent's APK, by SHA-256
  *   bench-station.json        the station token, protected by DPAPI (CurrentUser)
  *   bench-history.json        the local history, protected by DPAPI
+ *   bench-wifi.json           the name (SSID) of the bench room's Wi-Fi, shown in the reminder (never a password)
  *   bench-error.log           internal errors (redacted)
  *   bench.lock                the single-instance lock
  */
@@ -27,6 +28,7 @@ export function localDataDir(env: NodeJS.ProcessEnv = process.env): string {
 
 export const stationFile = (env: NodeJS.ProcessEnv = process.env): string => join(localDataDir(env), 'bench-station.json');
 export const historyFile = (env: NodeJS.ProcessEnv = process.env): string => join(localDataDir(env), 'bench-history.json');
+export const benchWifiFile = (env: NodeJS.ProcessEnv = process.env): string => join(localDataDir(env), 'bench-wifi.json');
 export const errorLogFile = (env: NodeJS.ProcessEnv = process.env): string => join(localDataDir(env), 'bench-error.log');
 export const lockFile = (env: NodeJS.ProcessEnv = process.env): string => join(localDataDir(env), 'bench.lock');
 export const uiProfileDir = (env: NodeJS.ProcessEnv = process.env): string => join(localDataDir(env), 'bench-ui');

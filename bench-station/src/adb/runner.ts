@@ -64,7 +64,8 @@ export class DeviceGoneError extends Error {
 }
 
 export const DEFAULT_TIMEOUT_MS = 30_000;
-export const INSTALL_TIMEOUT_MS = 180_000;
+// 29/11/2026: 3 minutes were too short for a large APK on a slow phone.
+export const INSTALL_TIMEOUT_MS = 600_000;
 export const OUTPUT_LIMIT = 1024 * 1024;
 export const DEFAULT_ADB_PORT = 5137;
 
