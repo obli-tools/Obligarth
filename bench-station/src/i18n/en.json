@@ -36,6 +36,7 @@
   "bench.station.renewHelp": "Renew it: a new token (and a new ADB key of the station) is drawn and must be approved again.",
   "bench.station.renew": "Renew",
   "bench.cards.empty": "Plug a device by USB, with USB debugging enabled, and accept the fingerprint of this PC on its screen (« Always allow »).",
+  "bench.cards.wifiFirst": "First connect the phone to the store Wi-Fi (Settings > Connections > Wi-Fi). It reaches the server through it to enroll; removing the former MDM may also remove the Wi-Fi it had set: check it again if the enrollment waits.",
   "bench.cards.unplugged": "unplugged",
   "bench.cards.convert": "conversion of an enrolled device",
   "bench.cards.chooseTarget": "Choose the target…",

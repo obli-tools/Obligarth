@@ -36,6 +36,7 @@
   "bench.station.renewHelp": "Renouvelez-la : un nouveau jeton (et une nouvelle clé ADB de la station) est tiré et doit être approuvé à nouveau.",
   "bench.station.renew": "Renouveler",
   "bench.cards.empty": "Branchez un appareil en USB, débogage USB activé, et acceptez l’empreinte de ce PC sur son écran (« Toujours autoriser »).",
+  "bench.cards.wifiFirst": "Au préalable : connectez le téléphone au Wi-Fi du magasin (Paramètres > Connexions > Wi-Fi). Il joint le serveur par ce réseau pour s’enrôler ; le retrait de l’ancien MDM peut aussi effacer le Wi-Fi qu’il avait posé : vérifiez-le à nouveau en cas d’attente de l’enrôlement.",
   "bench.cards.unplugged": "débranché",
   "bench.cards.convert": "conversion d'un appareil enrôlé",
   "bench.cards.chooseTarget": "Choisir la cible…",

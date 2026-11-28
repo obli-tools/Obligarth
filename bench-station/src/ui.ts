@@ -456,6 +456,9 @@ function renderCard(c) {
   if (c.allowLegacyOwner && c.provisioningId) h += '<div class="muted">' + esc(t('bench.choose.legacyShort') || 'Older agent allowed as owner (decided at the bench)') + '</div>';
   if (c.roleChosen) h += '<div class="muted">' + esc(t('bench.role.' + c.roleChosen) || c.roleChosen) + (c.kind === 'convert' ? ' · ' + esc(t('bench.cards.convert') || 'conversion') : '') + (c.kind === 'apps' ? ' · ' + esc(t('bench.cards.appsKind') || 'apps completion') : '') + '</div>';
   if (c.appsProof) h += '<div class="muted">' + esc(t('bench.cards.appsProof', { pairs: c.appsProof.serialPairs, androidId: t('bench.cards.proof.' + c.appsProof.androidId) || c.appsProof.androidId }) || '') + '</div>';
+  // Owner request of 28/11/2026: the phone reaches the server by its own Wi-Fi (the enrollment, the policy): a
+  // reminder before the start (removing the former MDM may also remove the store's network it had set).
+  if (!c.provisioningId && !c.busy && c.outcome === 'open') h += '<div class="banner">' + esc(t('bench.cards.wifiFirst') || 'First connect the phone to Wi-Fi (Settings > Connections > Wi-Fi): it reaches the server through it.') + '</div>';
   if (!c.provisioningId && !c.busy && c.outcome === 'open' && c.mode !== 'apps') h += renderChooser(c, draftOf(c.serial)) + renderCompleteApps(c);
   h += '<ul class="steps">' + c.steps.map((s) => '<li class="s-' + esc(s.status) + '" title="' + esc(s.code ? (t('bench.code.' + s.code) || s.code) : '') + '"><span class="dot"></span>' + esc(stepLabel(s.id)) + '</li>').join('') + '</ul>';
   h += renderApps(c);
