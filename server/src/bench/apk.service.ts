@@ -22,8 +22,19 @@ export const AGENT_MIN_SDK = 24;
 export interface ServedApk extends BenchServedRelease { signerSha256: string; size: number; file: string }
 
 export async function servedRelease(): Promise<ServedApk | null> {
-  const r = await db('legacy_agent_releases').where({ bench_served: true }).whereNull('withdrawn_at')
-    .first('id', 'version_code', 'version_name', 'sha256', 'signer_sha256', 'size_bytes') as Record<string, any> | undefined;
+  const cols = ['id', 'version_code', 'version_name', 'sha256', 'signer_sha256', 'size_bytes'];
+  // A version pinned by a platform administrator (PUT /bench/release), else « latest » (owner decision of 28/11/2026):
+  // the HIGHEST version not withdrawn whose signer the instance admits, uploaded or embedded. Unpinning (releaseId
+  // null) is « latest »; the pin of 1.5.0 was cleared by the migration bench_release_latest.
+  let r = await db('legacy_agent_releases').where({ bench_served: true }).whereNull('withdrawn_at')
+    .first(cols) as Record<string, any> | undefined;
+  if (!r) {
+    const { signers } = signersFromEnv();
+    if (signers.length) {
+      r = await db('legacy_agent_releases').whereNull('withdrawn_at').whereIn('signer_sha256', signers)
+        .orderBy('version_code', 'desc').orderBy('created_at', 'desc').first(cols) as Record<string, any> | undefined;
+    }
+  }
   if (!r) return null;
   const sha256 = String(r.sha256).trim();
   return {
