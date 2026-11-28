@@ -307,6 +307,36 @@ export function parsePmPath(out: string): string | null {
   return paths.find((p) => p.endsWith('/base.apk')) ?? paths[0] ?? null;
 }
 
+// ── other MDMs (owner request of 28/11/2026) ─────────────────────────────
+
+/**
+ * The MDM agents the station uninstalls first, before the agent (owner request of 28/11/2026): SOTI MobiControl (every
+ * package of net.soti, its settings manager included), Workspace ONE / AirWatch, Intune, Scalefusion, Hexnode,
+ * ManageEngine, MaaS360, Miradore, Knox Manage, MobileIron / Ivanti, 42Gears SureMDM, Sophos Mobile. Only the apps the
+ * user installed (`pm list packages -3`): never a system app, never Google's Android Device Policy (the AMAPI of Obligarth).
+ */
+const KNOWN_MDM_PREFIXES = ['net.soti.', 'com.airwatch.', 'com.promobitech.', 'com.hexnode.', 'com.manageengine.mdm',
+  'com.fiberlink.maas360', 'com.miradore.', 'com.sds.emm.', 'com.mobileiron', 'com.gears42.', 'com.sophos.mobilecontrol'];
+const KNOWN_MDM_PACKAGES = ['com.microsoft.windowsintune.companyportal', 'com.microsoft.intune', 'com.nix'];
+
+export function isKnownMdm(pkg: string): boolean {
+  // The list is explicit: isProtectedPackage is not asked (it would keep net.soti.settingsmanager, "settings").
+  if (pkg === AGENT_PACKAGE) return false;
+  return KNOWN_MDM_PACKAGES.includes(pkg) || KNOWN_MDM_PREFIXES.some((x) => pkg.startsWith(x));
+}
+
+/** `pm list packages [-3]`: the `package:<name>` lines (anything else ignored). */
+export function parsePackageList(out: string): string[] {
+  const pkgs: string[] = [];
+  for (const m of out.matchAll(/^package:([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)\s*$/gm)) pkgs.push(m[1]);
+  return [...new Set(pkgs)];
+}
+
+/** `pm uninstall <pkg>`: true only on its `Success` line. */
+export function parsePmUninstall(out: string): boolean {
+  return /^Success\s*$/m.test(out);
+}
+
 // ── the bench channel of the agent ─────────────────────────────────────────
 
 export interface BenchAnswer {

@@ -6,7 +6,8 @@ import {
   type BenchAppResultCode, type BenchAppsCounter, type BenchAppsPlanAnswer, type BenchRequiredAppView, type BenchStepId,
 } from '../../../shared/src/mdm/bench';
 import {
-  AGENT_ADMIN, AGENT_PACKAGE, BENCH_AUTHORITY, identityOf, isAgentAdmin, isProtectedPackage, parseAccounts, parseBenchLogLine,
+  AGENT_ADMIN, AGENT_PACKAGE, BENCH_AUTHORITY, identityOf, isAgentAdmin, isKnownMdm, isProtectedPackage, parseAccounts, parseBenchLogLine,
+  parsePackageList, parsePmUninstall,
   parseContentCall, parseDumpsysDevicePolicy, parseDumpsysVersion, parseGetprop, parseHiddenMarker, parseInstall, parseListOwners,
   parsePmNewState, parsePmPath, parsePmVersion, parseSetActiveAdmin, parseSetDeviceOwner, parseSetting, parseUsers,
   type AccountsReading, type BenchAnswer, type DeviceIdentity, type PolicyReading,
@@ -60,6 +61,11 @@ import { ensureAppApk, ensureServedApk, signerOfApk, type ServedAgent } from './
  * │   lists them first, so that the next run (this station relaunched,        │
  * │   another card) enables them again before anything else. Never the agent, │
  * │   Settings, the system UI, a launcher, an installer (isProtectedPackage). │
+ * │ - other MDMs (owner request of 28/11/2026): the known ones the user       │
+ * │   installed (isKnownMdm, MobiControl first) are uninstalled before        │
+ * │   anything else; one still administrator is disabled first, which makes  │
+ * │   Android drop its administrator (seen on a J7, Android 7, 28/11/2026).   │
+ * │   A device owner is never touched (only a factory reset removes it).      │
  * └──────────────────────────────────────────────────────────────────────────┘
  */
 
@@ -501,6 +507,8 @@ export class ProvisionRun {
     await this.identify();
     // Before anything else: apps an earlier run left disabled (unplugged, station relaunched) are enabled again.
     await this.restoreHidden();
+    // Owner request of 28/11/2026: the other MDMs go first, before the agent is even looked at.
+    await this.removeOtherMdms();
     await this.agentCheck();
     if (!this.done('preflight') || choice === 'recheck' || !this.preflight) await this.readPreflight();
     if (!this.plan) await this.planProvisioning();
@@ -532,6 +540,7 @@ export class ProvisionRun {
     await this.detect();
     await this.identify();
     await this.restoreHidden();
+    await this.removeOtherMdms();
     await this.agentCheck();
     if (!this.agent) throw new Fail('apps_agent_absent');
     if (!this.plan) await this.planApps();
@@ -608,6 +617,41 @@ export class ProvisionRun {
   }
 
   private setupComplete: boolean | null = null;
+
+  // ── other MDMs (owner request of 28/11/2026) ───────────────────────────
+
+  /**
+   * The known MDMs the user installed (isKnownMdm) are uninstalled, journaled on the step preflight (mdm_removed, or
+   * mdm_remove_failed / mdm_owner_kept with the package). `pm uninstall` refuses an app that is still an active
+   * administrator (DELETE_FAILED_DEVICE_POLICY_MANAGER) and `dpm remove-active-admin` refuses any admin but a test one:
+   * the app is disabled first (`pm disable-user`), Android then drops its administrator, and the uninstall goes
+   * through. The device owner is left (foreign_owner, later). A failure never stops the card: it is journaled and the
+   * sequence goes on as before this step existed; an app disabled but not uninstalled stays disabled (a dead MDM).
+   */
+  private async removeOtherMdms(): Promise<void> {
+    const found = parsePackageList((await this.sh(['pm', 'list', 'packages', '-3'])).stdout).filter(isKnownMdm).slice(0, 16);
+    if (!found.length) return;
+    const policy = await this.readPolicy();
+    for (const pkg of found) {
+      const entry = (status: 'ok' | 'warn' | 'failed', code: string): void =>
+        this.journal({ step: 'preflight', status, at: this.d.api.nowIso(), code, detail: { packages: [pkg] } });
+      if (policy.deviceOwner === pkg) { entry('warn', 'mdm_owner_kept'); continue; }
+      let r = await this.sh(['pm', 'uninstall', pkg]);
+      if (!parsePmUninstall(`${r.stdout}\n${r.stderr}`)) {
+        const d = await this.sh(['pm', 'disable-user', '--user', '0', pkg]);
+        if (parsePmNewState(`${d.stdout}\n${d.stderr}`, pkg) === 'disabled') {
+          // Android drops the administrator of a disabled app asynchronously: read until it is gone (5 s at most).
+          for (let i = 0; i < HIDE_SETTLE_READS; i++) {
+            if (!(await this.readPolicy()).activeAdmins.some((c) => c.startsWith(`${pkg}/`))) break;
+            await this.sleep(SETTLE_STEP_MS);
+          }
+          r = await this.sh(['pm', 'uninstall', pkg]);
+        }
+      }
+      entry(parsePmUninstall(`${r.stdout}\n${r.stderr}`) ? 'ok' : 'failed', parsePmUninstall(`${r.stdout}\n${r.stderr}`) ? 'mdm_removed' : 'mdm_remove_failed');
+    }
+    this.d.onChange?.();
+  }
 
   // ── agent_check ────────────────────────────────────────────────────────
 

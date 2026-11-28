@@ -2,6 +2,16 @@ import en from './i18n/en.json';
 import fr from './i18n/fr.json';
 import { FAVICON_PNG_BASE64 } from './favicon';
 
+/** The steps to turn USB debugging on (bench.usbDebug.<key>), shown while a Samsung phone on USB is not seen by ADB. */
+const USB_DEBUG_STEPS = ['setup', 'devOptions', 'debugging', 'replug', 'autoBlocker'];
+const USB_DEBUG_FALLBACK = [
+  'If the phone setup wizard is not finished, finish it, without adding an account.',
+  'Settings > About phone > Software information: tap Build number 7 times (Developer options appear).',
+  'Settings > Developer options > USB debugging: on.',
+  'Unplug and plug the cable again, then on the phone allow this computer (tick Always allow).',
+  'Android 14 and later: Settings > Security and privacy > Auto Blocker: off.',
+];
+
 /**
  * Obligarth bench station — the page (lot BANC §5.3, §5.4): vanilla HTML, CSS and JS, no external resource (the CSP
  * allows none). Every text goes through `t('ns.key') || 'Fallback'` with the en and fr catalogs built in (deliberate
@@ -169,6 +179,8 @@ function renderBanners() {
   if (a.usbUnseen && a.usbUnseen.length) {
     out.push('<div class="banner"><strong>' + esc(t('bench.adb.usbUnseen', { serials: a.usbUnseen.join(', ') }) || ('Samsung phone on USB not seen by ADB: ' + a.usbUnseen.join(', '))) + '</strong>'
       + '<p>' + esc(t('bench.error.auto_blocker_suspected') || 'USB debugging is off on this phone.') + '</p>'
+      // The guide to turn USB debugging on, step by step (owner request of 28/11/2026).
+      + '<ol>' + USB_DEBUG_STEPS.map((k, i) => '<li>' + esc(t('bench.usbDebug.' + k) || USB_DEBUG_FALLBACK[i]) + '</li>').join('') + '</ol>'
       + '<p class="muted">' + esc(t('bench.error.adb_blocked_by_policy') || 'A former MDM still installed may enforce it.') + '</p></div>');
   }
   if (a.smartSwitch) out.push('<div class="banner">' + esc(t('bench.adb.smartSwitch') || 'Close Samsung Smart Switch: it holds the phones.') + '</div>');
