@@ -214,6 +214,17 @@ export async function siteDevices(stationId: string, siteId: string, groupId: nu
       const entry = devices.find((d) => d.kind === 'device' && !d.self && d.label === label);
       if (entry) entry.self = true;
     }
+    // 28/11/2026 (field report): an open provisioning of the plugged phone itself (an earlier run that did not end,
+    // no network) is its own name too: the plan finds it again (open_provisioning) and the station resumes it.
+    if (self.adb) {
+      const openNames = await asTenant(site.tenantId, stationActor(stationId), () => db.transaction(async (trx) =>
+        await trx('bench_provisionings').where({ tenant_id: site.tenantId, site_id: site.id, adb_serial: self.adb })
+          .whereIn('state', OPEN_STATES).whereNotNull('device_name').pluck('device_name') as string[]));
+      for (const label of openNames) {
+        const entry = devices.find((d) => d.kind === 'provisioning' && !d.self && d.label === label);
+        if (entry) entry.self = true;
+      }
+    }
   }
   let nameTemplate: string | null = null;
   if (groupId !== null) {
