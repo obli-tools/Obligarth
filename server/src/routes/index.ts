@@ -213,9 +213,11 @@ tenantRouter.use('/access-keys', createAccessKeysRouter());
 tenantRouter.use('/mcp-authorizations', createMcpAuthorizationsRouter());
 tenantRouter.use('/admin/mcp', createMcpAdminRouter());
 // The consent of the tenant to the Obliwatch integration (GET/PUT /integrations/obliwatch/consent; capability
-// 'settings', restriction obliwatch.settings_change), only with OBLIWATCH_INTEGRATION=on. The read API itself
+// 'settings', restriction obliwatch.settings_change), only while the integration is on. The read API itself
 // (/api/integrations/obliwatch/v1) is mounted by app.ts, before the session.
-if (obliwatchIntegrationEnabled()) tenantRouter.use('/integrations/obliwatch', createObliwatchConsoleRouter());
+// Off (the console's setting, read per request): the path falls through to the 404.
+const obliwatchConsoleRouter = createObliwatchConsoleRouter();
+tenantRouter.use('/integrations/obliwatch', (req, res, next) => (obliwatchIntegrationEnabled() ? obliwatchConsoleRouter(req, res, next) : next()));
 // The hardened audit journal: retention, legal holds, SIEM destinations,
 // seal keys (master tenant, platform administrators; audit/admin.routes.ts).
 tenantRouter.use('/admin/audit', createAuditAdminRouter());

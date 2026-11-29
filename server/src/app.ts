@@ -124,8 +124,10 @@ export function createApp() {
   // mounted like /mcp, before cors, the parsers, the cookies, the session and the console's database context. Obliwatch
   // calls it server to server with an app token of Obligate (sub app:obliwatch); no session exists here, nothing can
   // write one nor set a cookie; its own no-store, JSON parser, token authentication, single-use jti, rate limit and
-  // per-tenant consent (integrations/obliwatch/router.ts). Off: the path falls through to the API's JSON 404.
-  if (obliwatchIntegrationEnabled()) app.use(OBLIWATCH_API_BASE, createObliwatchRouter());
+  // per-tenant consent (integrations/obliwatch/router.ts). Off (the console's setting, read per request): the path falls
+  // through to the API's JSON 404.
+  const obliwatchRouter = createObliwatchRouter();
+  app.use(OBLIWATCH_API_BASE, (req, res, next) => (obliwatchIntegrationEnabled() ? obliwatchRouter(req, res, next) : next()));
   app.use(
     cors({
       origin: config.clientOrigin,

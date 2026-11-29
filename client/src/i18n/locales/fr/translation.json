@@ -7997,6 +7997,15 @@
       "retry": "Renvoyer",
       "lastError": "Dernier échec : {{error}}",
       "requeued": "{{count}} signal(aux) remis en file"
+    },
+    "settings": {
+      "title": "Obliwatch",
+      "integration": "Intégration Obliwatch",
+      "integrationDesc": "Obliwatch, l'outil de sécurité de la suite, peut lire les tenants qui y consentent, recevoir leurs signaux mobiles et envoyer des demandes d'action. Désactivée : rien ne répond et rien n'est envoyé. Chaque tenant donne ensuite son propre consentement sur sa page Intégrations.",
+      "allowAdmin": "Accepter les administrateurs de la plateforme via Obliwatch",
+      "allowAdminDesc": "Un analyste d'Obliwatch qui est administrateur de la plateforme ici peut envoyer des demandes d'action sur tous les tenants. Désactivé : refusé ; les analystes passent par un compte de tenant.",
+      "confirmAllowAdmin": "Un administrateur de la plateforme voit tous les tenants : via Obliwatch, ses demandes atteindront chaque tenant qui accepte les demandes d'action. Continuer ?",
+      "obligateHint": "Obligarth déclare à Obligate ce qu'il accepte d'Obliwatch. Validez ces règles sur la page Délégation d'Obligate (second facteur) : d'ici là, Obliwatch ne peut pas appeler Obligarth."
     }
   }
 }

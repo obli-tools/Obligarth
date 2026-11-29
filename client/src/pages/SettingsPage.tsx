@@ -4,6 +4,7 @@ import { SettingsPanel } from '@/components/settings/SettingsPanel';
 import { DeviceKeysSettingsSection } from '@/components/settings/DeviceKeysSettingsSection';
 import { RemoteSettingsSection } from '@/components/settings/RemoteSettingsSection';
 import { McpSettingsSection } from '@/components/settings/McpSettingsSection';
+import { ObliwatchSettingsSection } from '@/components/settings/ObliwatchSettingsSection';
 import { useAuthStore } from '@/store/authStore';
 import { smtpServerApi, type CreateSmtpServerRequest } from '@/api/smtpServer.api';
 import { appConfigApi } from '@/api/appConfig.api';
@@ -808,6 +809,9 @@ export function SettingsPage() {
 
  {/* ── Device-bound 2FA (fingerprint on the Android app) ── */}
  {admin && <DeviceKeysSettingsSection />}
+
+ {/* ── Obliwatch: the switches of the instance (platform administrators) ── */}
+ {admin && <ObliwatchSettingsSection />}
 
  {/* ── MCP server (AI agents): the master tenant only, hidden when the server refuses the reading ── */}
  {admin && <McpSettingsSection />}

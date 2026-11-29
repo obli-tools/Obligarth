@@ -7997,6 +7997,15 @@
       "retry": "Send again",
       "lastError": "Last failure: {{error}}",
       "requeued": "{{count}} signal(s) queued again"
+    },
+    "settings": {
+      "title": "Obliwatch",
+      "integration": "Obliwatch integration",
+      "integrationDesc": "Obliwatch, the security tool of the suite, may read the tenants that consent to it, receive their mobile signals and send action requests. Off: nothing answers and nothing is sent. Each tenant then gives its own consent on its Integrations page.",
+      "allowAdmin": "Accept platform administrators through Obliwatch",
+      "allowAdminDesc": "An Obliwatch analyst who is a platform administrator here may send action requests on every tenant. Off: refused; analysts act through a tenant account.",
+      "confirmAllowAdmin": "A platform administrator sees every tenant: through Obliwatch, their requests will reach every tenant that accepts action requests. Continue?",
+      "obligateHint": "Obligarth declares to Obligate what it accepts from Obliwatch. Validate these rules on the Delegation page of Obligate (second factor): until then, Obliwatch cannot call Obligarth."
     }
   }
 }

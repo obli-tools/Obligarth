@@ -6,7 +6,13 @@ import { registerRestrictableActions } from '../services/restriction.service';
 import { logger } from '../utils/logger';
 import { obliwatchAlertDefinitions } from '../integrations/obliwatch/alerts';
 import { registerObliwatchAuditActions } from '../integrations/obliwatch/audit';
-import { OBLIWATCH_ACTOR, obliwatchIntegrationEnabled } from '../integrations/obliwatch/config';
+import {
+  OBLIWATCH_ACTOR, OBLIWATCH_ALLOW_ADMIN_KEY, OBLIWATCH_APP, OBLIWATCH_INTEGRATION_KEY, obliwatchIntegrationEnabled, setObliwatchStoredSettings,
+} from '../integrations/obliwatch/config';
+import { registerBootTask } from '../lifecycle';
+import { appConfigService, registerConfigKey } from '../services/appConfig.service';
+import { obligateService, registerDelegationAccepts } from '../services/obligate.service';
+import { asNone } from '../db/context';
 import { CATALOG_QUEUE, CatalogJobPayload, runCatalogJob } from '../integrations/obliwatch/catalog';
 import { purgeSeenJti } from '../integrations/obliwatch/jti';
 import { PUSH_QUEUE, PushJobPayload, purgeTransitions, requestDuePushes, runPushJob } from '../integrations/obliwatch/push';
@@ -25,7 +31,11 @@ import { asTenant } from '../db/context';
 // only here; index.ts calls registerObliwatchModule() after the MCP module, before Android. No I/O.
 //   - always: the audit actions and the alert obliwatch.push_dead (the journal and the alerts keep their labels after
 //     the integration is turned off);
-//   - with OBLIWATCH_INTEGRATION=on only: the restrictable action of the consent, the push job
+//   - the two platform settings of the console (config.ts: obliwatch_integration, obliwatch_delegation_allow_admin),
+//     loaded at boot, refreshed by each write and every hour; the declaration of the delegations Obligarth accepts
+//     from Obliwatch, sent to Obligate (obligateService.declareDelegationAccepts; none while the integration is off);
+//   - always registered, working only while the integration is on (read per call, switched without a restart): the
+//     restrictable action of the consent, the push job
 //     integrations.obliwatch.push (lot L3) and the minute step (purge of the burned jti; the tenants with due
 //     transitions asked again; once an hour, the purge of the transitions ended 30 days ago, 90 for a dead one), the
 //     daily job integrations.obliwatch.catalog-sync (lot L4: the AI catalog of Obliwatch); lot L5: the job
@@ -82,6 +92,15 @@ export const OBLIWATCH_RESTRICTABLE_ACTIONS = [
 
 let registered = false;
 let minutes = 0;
+let declareTicks = 1; // the first declaration goes with the start's self-info announce
+
+/** The two switches of the console, read from app_config into the cache of config.ts. */
+async function loadStoredSettings(): Promise<void> {
+  const [integration, allowAdmin] = await asNone(OBLIWATCH_ACTOR, () => Promise.all([
+    appConfigService.get(OBLIWATCH_INTEGRATION_KEY), appConfigService.get(OBLIWATCH_ALLOW_ADMIN_KEY),
+  ]));
+  setObliwatchStoredSettings({ integration: integration === 'true', allowAdmin: allowAdmin === 'true' });
+}
 
 export function registerObliwatchModule(): void {
   if (registered) return;
@@ -90,7 +109,30 @@ export function registerObliwatchModule(): void {
   registerObliwatchAuditActions();
   registerAlertDefinitions('obliwatch', obliwatchAlertDefinitions());
   registerLegacyAgentMinuteStep('obliwatch-cleanup', runCleanupStep);
-  if (!obliwatchIntegrationEnabled()) return;
+
+  // The switches of the console (config.ts). A write applies at once (cache) and declares again to Obligate.
+  const applyStored = (key: string, v: string) => {
+    if (key === OBLIWATCH_INTEGRATION_KEY) setObliwatchStoredSettings({ integration: v === 'true' });
+    if (key === OBLIWATCH_ALLOW_ADMIN_KEY) setObliwatchStoredSettings({ allowAdmin: v === 'true' });
+  };
+  for (const key of [OBLIWATCH_INTEGRATION_KEY, OBLIWATCH_ALLOW_ADMIN_KEY]) {
+    registerConfigKey({
+      key, type: 'boolean', read: (stored) => (stored === 'true' ? 'true' : 'false'),
+      afterWrite: (v) => {
+        applyStored(key, v);
+        if (key === OBLIWATCH_INTEGRATION_KEY) void obligateService.declareDelegationAccepts();
+      },
+    });
+  }
+  registerBootTask('obliwatch.settings', loadStoredSettings);
+
+  // What Obligarth accepts from Obliwatch (Obliwatch TODO of 29/11/2026, §2): its app token, scope 'read' (devices,
+  // apps, ai-summary, access keys, tracking of the action requests); a user token of an analyst, scopes 'read' and
+  // 'request' (creation and cancellation of the action requests). Nothing while the integration is off.
+  registerDelegationAccepts('obliwatch', () => (obliwatchIntegrationEnabled() ? [
+    { requester: OBLIWATCH_APP, subject: 'app', scopes: ['read'] },
+    { requester: OBLIWATCH_APP, subject: 'user', scopes: ['read', 'request'] },
+  ] : []));
 
   registerRestrictableActions(OBLIWATCH_RESTRICTABLE_ACTIONS, {}, {
     'obliwatch.settings_change': { level: 'sensitive', strictStepUp: true },
@@ -146,7 +188,14 @@ export function registerObliwatchModule(): void {
   });
   bindActionResultJob(results);
 
-  registerLegacyAgentMinuteStep('obliwatch', async (ctx) => {
+  registerLegacyAgentMinuteStep('obliwatch', async (ctx): Promise<Record<string, number>> => {
+    // Every hour, whatever the switch says: the settings read again (another instance may have written them) and the
+    // declaration sent again to Obligate (idempotent; empty while off, which withdraws the rules).
+    if (declareTicks++ % 60 === 0) {
+      await loadStoredSettings().catch((err) => logger.warn({ err: { message: (err as Error)?.message?.slice(0, 200) } }, 'obliwatch: settings not read'));
+      void obligateService.declareDelegationAccepts();
+    }
+    if (!obliwatchIntegrationEnabled()) return {};
     let purged = 0;
     try { purged = await purgeSeenJti(); } catch (err) { logger.warn({ err }, 'obliwatch minute step: seen jti not purged'); }
     let asked = 0;

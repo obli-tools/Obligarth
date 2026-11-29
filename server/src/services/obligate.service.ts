@@ -30,6 +30,55 @@ const SELF_INFO_TIMEOUT_MS = 5_000;
 /** Delay allowed to the tenants-changed notice (notifyTenantsChanged). */
 const TENANTS_CHANGED_TIMEOUT_MS = 5_000;
 
+// ── Delegation declaration (Obligate migration 029, 29/11/2026) ────────────
+// Obligarth is CALLED by other tools of the suite with delegation tokens of
+// Obligate: it declares what it accepts (POST /api/apps/self/delegation-accepts,
+// its app key), the full declaration on every call (idempotent): after the
+// start, after each write of the Obligate settings or of a module's switch,
+// and every hour. A declaration opens nothing: an administrator validates each
+// rule with a second factor on Obligate's Delegation page. A module adds its
+// entries (registerDelegationAccepts); a switched-off module returns none, so
+// its rules are withdrawn at Obligate.
+
+/** One accepted delegation: who may call Obligarth, for whom, with which scopes. */
+export interface DelegationAccept { requester: string; subject: 'app' | 'user'; scopes: string[] }
+/** The 64 entries Obligate accepts at most. */
+const DELEGATION_ACCEPTS_MAX = 64;
+const DELEGATION_TIMEOUT_MS = 5_000;
+const delegationAcceptProviders: Array<{ name: string; accepts: () => DelegationAccept[] }> = [];
+
+export function registerDelegationAccepts(name: string, accepts: () => DelegationAccept[]): void {
+  if (delegationAcceptProviders.some((p) => p.name === name)) throw new Error(`Delegation accepts '${name}' registered twice`);
+  delegationAcceptProviders.push({ name, accepts });
+}
+
+/** What the last declaration got (logs, tests). */
+export interface DelegationDeclareOutcome {
+  at: string;
+  status: 'sent' | 'skipped' | 'refused' | 'failed';
+  httpStatus?: number;
+  code?: string;
+  rules?: Array<{ requesterType: string; subjectType: string; scope: string; status: string }>;
+}
+let lastDelegationDeclare: DelegationDeclareOutcome | null = null;
+export const lastDelegationDeclaration = (): DelegationDeclareOutcome | null => lastDelegationDeclare;
+
+/** The full declaration (deduplicated, 64 entries at most), from the modules' providers. */
+export function delegationDeclaration(): { v: 1; accepts: DelegationAccept[] } {
+  const seen = new Set<string>();
+  const accepts: DelegationAccept[] = [];
+  for (const p of delegationAcceptProviders) {
+    for (const a of p.accepts()) {
+      const scopes = Array.from(new Set(a.scopes)).sort();
+      const key = `${a.requester}|${a.subject}|${scopes.join(',')}`;
+      if (seen.has(key) || accepts.length >= DELEGATION_ACCEPTS_MAX) continue;
+      seen.add(key);
+      accepts.push({ requester: a.requester, subject: a.subject, scopes });
+    }
+  }
+  return { v: 1, accepts };
+}
+
 /** One user of Obligate's roster for this app (GET /api/apps/users). */
 export interface ObligateRosterEntry {
   /** The role Obligate gives this user on this app ('admin' = platform admin). */
@@ -972,6 +1021,48 @@ export const obligateService = {
     } catch (err) {
       logger.warn({ err: err instanceof Error ? err.message : String(err) }, 'Obligate: self-info announce failed');
     }
+    // The delegations Obligarth accepts go with it (same moments: start, write of the settings).
+    void obligateService.declareDelegationAccepts();
+  },
+
+  /**
+   * Declare to Obligate the delegations Obligarth accepts (see
+   * registerDelegationAccepts): best-effort, never throws, 5 s at most. Only
+   * with SSO configured (URL + API key). An Obligate without the route (404)
+   * or a key exposed as a client_id (403 appKeyExposed) is a warning, not an
+   * error: the next pass (hourly) tries again.
+   */
+  async declareDelegationAccepts(): Promise<DelegationDeclareOutcome> {
+    const at = new Date().toISOString();
+    let out: DelegationDeclareOutcome;
+    try {
+      const raw = await asNone(SELF_INFO_ACTOR, () => appConfigService.getObligateRaw());
+      if (!raw.url || !raw.apiKey) {
+        out = { at, status: 'skipped' };
+      } else {
+        const res = await fetch(`${raw.url}/api/apps/self/delegation-accepts`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${raw.apiKey}` },
+          body: JSON.stringify(delegationDeclaration()),
+          redirect: 'manual',
+          signal: AbortSignal.timeout(DELEGATION_TIMEOUT_MS),
+        });
+        const body = await res.json().catch(() => null) as { code?: string; data?: { rules?: DelegationDeclareOutcome['rules'] } } | null;
+        if (res.ok) {
+          out = { at, status: 'sent', httpStatus: res.status, rules: Array.isArray(body?.data?.rules) ? body!.data!.rules : [] };
+          const pending = (out.rules ?? []).filter((r) => r.status === 'pending').length;
+          logger.info({ rules: out.rules?.length ?? 0, pending }, 'Obligate: delegation accepts declared');
+        } else {
+          out = { at, status: 'refused', httpStatus: res.status, ...(typeof body?.code === 'string' ? { code: body.code.slice(0, 64) } : {}) };
+          logger.warn({ status: res.status, code: out.code }, 'Obligate: delegation accepts refused');
+        }
+      }
+    } catch (err) {
+      out = { at, status: 'failed' };
+      logger.warn({ err: err instanceof Error ? err.message : String(err) }, 'Obligate: delegation accepts not declared');
+    }
+    lastDelegationDeclare = out;
+    return out;
   },
 
   /**

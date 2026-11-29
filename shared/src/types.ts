@@ -567,6 +567,10 @@ export interface AppConfigData {
   device_keys_login?: string;
   device_keys_require_attestation?: string;
   device_keys_strict_session?: string;
+  // Obliwatch integration ('true' / 'false', default 'false'; a module key of
+  // the server, integrations/obliwatch/config.ts). The environment wins when set.
+  obliwatch_integration?: string;
+  obliwatch_delegation_allow_admin?: string;
 }
 
 export interface ObligateConfig {

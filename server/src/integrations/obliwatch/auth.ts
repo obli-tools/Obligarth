@@ -1,12 +1,11 @@
 import type { NextFunction, Request, Response } from 'express';
-import { delegationPolicy } from '../../middleware/delegatedAuth';
 import { asIdentity } from '../../db/context';
 import { delegationVerifyService, type DelegationClaims } from '../../services/delegationVerify.service';
 import { tenantService } from '../../services/tenant.service';
 import { WindowLimiter } from '../../legacyAgent/limits';
 import { logger } from '../../utils/logger';
 import { auditRejected } from './audit';
-import { OBLIWATCH_ACTOR, OBLIWATCH_APP, OBLIWATCH_RPM } from './config';
+import { OBLIWATCH_ACTOR, OBLIWATCH_APP, OBLIWATCH_RPM, obliwatchAllowPlatformAdmin } from './config';
 import { consumeJti } from './jti';
 
 // =============================================================================
@@ -131,7 +130,7 @@ async function verifyUser(req: Request, res: Response, token: string): Promise<V
     return null;
   }
   if (r.claims.azp !== OBLIWATCH_APP) { refuse(req, res, 'azp_not_allowed', { claims: r.claims }); return null; }
-  if (r.subject.role === 'admin' && !delegationPolicy().allowPlatformAdmin) {
+  if (r.subject.role === 'admin' && !obliwatchAllowPlatformAdmin()) {
     refuse(req, res, 'subject_admin_not_allowed', { claims: r.claims });
     return null;
   }
