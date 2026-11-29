@@ -13,6 +13,7 @@ import { tenantService, refuseSignInWithoutTenant, forgetTenantMemberships } fro
 import { appConfigService } from '../services/appConfig.service';
 import { permissionSetService } from '../services/permissionSet.service';
 import { auditService } from '../services/audit.service';
+import { obligateTenantSync, parseTenantUpsert } from '../services/obligateTenantSync.service';
 import { forgetSessionUser } from '../middleware/sessionUserGuard';
 import { clientAddress } from '../utils/clientIp';
 import { logger } from '../utils/logger';
@@ -783,6 +784,8 @@ router.get('/app-info', async (req, res) => {
         roles: ['admin', 'user'],
         teams: teams.map(t => ({ name: t.name, tenantSlug: t.tenant_slug, tenantName: t.tenant_name })),
         tenants: tenants.map(t => ({ slug: t.slug, name: t.name })),
+        // Obligate's tenant synchronisation: this app receives tenants (POST /api/auth/tenant-sync).
+        tenantSync: 1,
         permissionSets,
       },
     });
@@ -1379,6 +1382,33 @@ router.post('/sso-user-sync', async (req, res) => {
   } catch (err) {
     logger.error(err, 'sso-user-sync error');
     res.status(500).json({ success: false, error: 'Sync failed' });
+  }
+});
+
+/**
+ * POST /api/auth/tenant-sync
+ * Called by Obligate (Bearer auth, as /sso-user-sync) to push a tenant created
+ * in another Obli tool (Obligate's tenant synchronisation, migration 030).
+ * Body: { action: 'tenant-upsert', tenant: { slug, name } }
+ *   - slug unknown here (case-insensitive) → an EMPTY tenant created through
+ *     tenantService.create (defaults, data key, apple-edge provisioning, entry
+ *     tenant.created by i:obligate-tenant-sync): { created: true };
+ *   - slug known → nothing changes (never a rename): { created: false };
+ *   - other action, malformed slug, 'default' → 400;
+ *   - creation cap reached (the Bearer may be public) → 429, Obligate retries.
+ * See services/obligateTenantSync.service.ts.
+ */
+router.post('/tenant-sync', async (req, res) => {
+  try {
+    if (!(await obligateService.verifyInboundBearer(req.headers.authorization))) { res.status(401).json({ success: false }); return; }
+    const parsed = parseTenantUpsert(req.body);
+    if (!parsed.ok) { res.status(400).json({ success: false, error: parsed.error }); return; }
+    const r = await obligateTenantSync.upsert({ slug: parsed.slug, name: parsed.name }, clientAddress(req).ip || undefined);
+    if (r.kind === 'throttled') { res.status(429).json({ success: false, error: 'Too many tenants created, retry later' }); return; }
+    res.json({ success: true, data: { created: r.created } });
+  } catch (err) {
+    logger.error(err, 'tenant-sync error');
+    res.status(500).json({ success: false, error: 'Tenant sync failed' });
   }
 });
 

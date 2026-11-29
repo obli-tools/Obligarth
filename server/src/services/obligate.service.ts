@@ -27,6 +27,8 @@ export const APP_ACCENT_COLOR = '#e30557';
 const SELF_INFO_ACTOR: DbActor = { type: 'integration', name: 'obligate' };
 /** Delay allowed to the self-info announce. */
 const SELF_INFO_TIMEOUT_MS = 5_000;
+/** Delay allowed to the tenants-changed notice (notifyTenantsChanged). */
+const TENANTS_CHANGED_TIMEOUT_MS = 5_000;
 
 /** One user of Obligate's roster for this app (GET /api/apps/users). */
 export interface ObligateRosterEntry {
@@ -969,6 +971,32 @@ export const obligateService = {
       if (!res.ok) logger.warn({ status: res.status }, 'Obligate: self-info announce failed');
     } catch (err) {
       logger.warn({ err: err instanceof Error ? err.message : String(err) }, 'Obligate: self-info announce failed');
+    }
+  },
+
+  /**
+   * Tell Obligate our tenants changed (a tenant was created from the console):
+   * POST /api/apps/self/tenants/changed, no body — Obligate re-reads our
+   * app-info and propagates the new tenant to the other Obli tools (tenant
+   * synchronisation, Obligate migration 030). Not called for a tenant Obligate
+   * itself pushed (POST /api/auth/tenant-sync). Only when SSO is configured
+   * (URL + API key); best-effort: never throws, 5 s at most, a warning at
+   * most (Obligate's periodic reading catches up). The settings are read in a
+   * context of its own, as announceSelfInfo: callers fire and forget it.
+   */
+  async notifyTenantsChanged(): Promise<void> {
+    try {
+      const raw = await asNone(SELF_INFO_ACTOR, () => appConfigService.getObligateRaw());
+      if (!raw.url || !raw.apiKey) return;
+      const res = await fetch(`${raw.url}/api/apps/self/tenants/changed`, {
+        method: 'POST',
+        headers: { 'Authorization': `Bearer ${raw.apiKey}` },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(TENANTS_CHANGED_TIMEOUT_MS),
+      });
+      if (!res.ok) logger.warn({ status: res.status }, 'Obligate: tenants-changed notice failed');
+    } catch (err) {
+      logger.warn({ err: err instanceof Error ? err.message : String(err) }, 'Obligate: tenants-changed notice failed');
     }
   },
 

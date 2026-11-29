@@ -2,6 +2,7 @@ import { clientIp } from '../utils/clientIp';
 import { Router } from 'express';
 import { requireAuth } from '../middleware/auth';
 import { tenantService, forgetTenantMemberships } from '../services/tenant.service';
+import { obligateService } from '../services/obligate.service';
 import { permissionService } from '../services/permission.service';
 import { db } from '../db';
 import { asMember, asPlatform, switchToIdentity } from '../db/context';
@@ -144,6 +145,9 @@ router.post('/', async (req, res, next) => {
     const { name, slug } = req.body as { name: string; slug: string };
     if (!name || !slug) throw new AppError(400, 'name and slug are required');
     const tenant = await tenantService.create({ name, slug }, { auditCtx: await audit.fromRequest(req, MASTER_TENANT_ID) });
+    // Obligate's tenant synchronisation: it re-reads our tenants and propagates
+    // this one to the other Obli tools. Fire and forget (never throws).
+    void obligateService.notifyTenantsChanged();
     res.status(201).json({ success: true, data: tenant });
   } catch (err) {
     next(err);
