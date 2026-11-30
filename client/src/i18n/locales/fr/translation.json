@@ -7658,6 +7658,11 @@
       "foreignTargets": "La station cible ou prépare un autre tenant : retirez d'abord ces cibles.",
       "foreignTargetsList": "Ces cibles sont dans un autre tenant : retirez-les d'abord.",
       "noClient": "Aucun tenant client."
+    },
+    "targetTags": {
+      "label": "Étiquettes données aux téléphones",
+      "none": "aucune",
+      "hint": "Séparées par des virgules, 5 au plus. Ajoutées à chaque téléphone que le banc prépare, jamais retirées."
     }
   },
   "sites": {

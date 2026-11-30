@@ -377,6 +377,8 @@ export interface BenchTargetView {
   namePrefix: string | null;
   /** The template of the suggested name (lot BANC-T §10), null: the prefix and the ADB serial as before. */
   nameTemplate: string | null;
+  /** 30/11/2026: the tags the bench gives every device it prepares for this target (devices.tags, added). */
+  deviceTags: string[];
   disableDevOptions: boolean;
   suspendedAt: string | null;
   /** Lot BANC-T, Q1: a target of a client's station suspended by the platform (the client does not lift it). */
@@ -435,6 +437,8 @@ export interface BenchOwnedTargetView {
   allowLegacyOwner: boolean;
   namePrefix: string | null;
   nameTemplate: string | null;
+  /** 30/11/2026: the tags the bench gives every device it prepares for this target. */
+  deviceTags: string[];
   disableDevOptions: boolean;
   suspendedAt: string | null;
   /** Suspended by the platform (Q1): only the platform resumes it, the tenant neither resumes nor removes it. */

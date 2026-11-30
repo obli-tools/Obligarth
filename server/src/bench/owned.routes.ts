@@ -104,6 +104,7 @@ export async function ownedStations(tenantId: number, _userId: number, only?: st
   const targetView = (t: Record<string, any>): BenchOwnedTargetView => ({
     groupId: Number(t.group_id), groupPath: paths.get(Number(t.group_id)) ?? String(t.group_id), rolePolicy: t.role_policy,
     allowLegacyOwner: t.allow_legacy_owner === true, namePrefix: t.name_prefix ?? null, nameTemplate: t.name_template ?? null,
+    deviceTags: Array.isArray(t.device_tags) ? t.device_tags.map(String) : [],
     disableDevOptions: t.disable_dev_options === true, suspendedAt: iso(t.suspended_at), suspendedByPlatform: t.suspended_by_platform === true,
     createdAt: iso(t.created_at) as string,
   });

@@ -18,6 +18,7 @@ import {
   PlanBody, groupWithin, stationTargets, targetIn, withProvisioning, type Origin,
 } from './provisioning.service';
 import type { StationLookup } from './stations.service';
+import { applyTargetTags } from './targetTags';
 
 // =============================================================================
 // The required apps installed on the bench by ADB (lot BANC-A, spec banc-apps). The list is the one the server already
@@ -290,6 +291,8 @@ export async function planAppsCompletion(station: StationLookup, b: AppsPlanBody
         proof: { serialPairs: c.serialPairs, androidId: proof.androidId, agentChannel: b.agent ? b.agent.role : null },
       },
     }, await stationAuditContext(station.id, station.name, c.tenantId, origin));
+    // 30/11/2026: the tags of the target, before the apps the bench installs.
+    await applyTargetTags(trx, c.tenantId, station.id, c.groupId, c.deviceId, id, await stationAuditContext(station.id, station.name, c.tenantId, origin));
     return {
       provisioningId: id, kind: 'apps', tenantId: c.tenantId, tenantName: c.tenantName, groupId: c.groupId, deviceUuid: c.uuid, deviceName,
       site: site ? { id: String(site.id), code: String(site.code), name: String(site.name) } : null, roleTarget,

@@ -27,6 +27,8 @@ export interface BenchTargetInput {
   /** Lot BANC-T §10: the template of the suggested name ({site.code}, {site.code:N}, {n}, {n:N}); null clears it. */
   nameTemplate?: string | null;
   disableDevOptions?: boolean;
+  /** 30/11/2026: the tags the bench gives every device it prepares for this target. */
+  deviceTags?: string[];
 }
 
 export interface BenchTargetPatch {
@@ -34,6 +36,7 @@ export interface BenchTargetPatch {
   namePrefix?: string | null;
   nameTemplate?: string | null;
   disableDevOptions?: boolean;
+  deviceTags?: string[];
   allowLegacyOwner?: boolean;
   suspended?: boolean;
 }

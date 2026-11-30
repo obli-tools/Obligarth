@@ -16,6 +16,7 @@ import { ToggleSwitch } from '@/components/common/ToggleSwitch';
 import { useConfirm, usePrompt } from '@/components/common/ConfirmDialog';
 import { StationDecisionDialog } from '@/components/bench/StationDecisionDialog';
 import { NameTemplateDialog, NameTemplateField, templateCheck } from '@/components/bench/NameTemplateField';
+import { TargetTagsField } from '@/components/bench/TargetTagsField';
 import {
   StationStatusPill, cardCls, cardTitleCls, chipCls, fail, fieldCls, fmt, headCls, labelCls, listCls, rowCls, tdCls, thCls, useRolePolicyLabel,
 } from '@/components/bench/benchUi';
@@ -398,6 +399,7 @@ function TargetsList({ station, readOnly, onChange }: { station: BenchStationDet
             <span className="inline-flex items-center gap-1"><Tag className="h-3.5 w-3.5" />{t('bench.nameTemplate.short') || 'Suggested name'} : <span className="font-mono text-text-secondary">{x.nameTemplate || '—'}</span></span>
             {!readOnly && <Button size="sm" variant="ghost" onClick={() => setEditing(x)}><Pencil className="mr-1 h-3.5 w-3.5" />{t('bench.nameTemplate.edit') || 'Change'}</Button>}
           </div>
+          <TargetTagsField tags={x.deviceTags ?? []} editable={!readOnly} onSave={(deviceTags) => patch(x, { deviceTags })} />
         </li>
       ))}
       {editing && (

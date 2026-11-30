@@ -20,6 +20,7 @@ import { sha256Hex } from '../legacyAgent/signature';
 import { stationActor, stationAuditContext } from './actor';
 import { servedRelease } from './apk.service';
 import type { StationLookup } from './stations.service';
+import { applyTargetTags } from './targetTags';
 
 // =============================================================================
 // The provisionings of a station (lot BANC §3.5, §3.6): the plan of a device on the bench, the single-use enrollment
@@ -409,6 +410,8 @@ export async function planProvisioning(station: StationLookup, b: PlanBody, orig
         ...(kind === 'convert' && deviceName !== currentLabel ? { renameTo: deviceName } : {}),
       },
     }, ctx, { onFailure: 'spool' });
+    // 30/11/2026: the tags of the target, at once when the device is known (a conversion), before its apps.
+    if (deviceId && kind === 'convert') await applyTargetTags(trx, tenantId, station.id, b.groupId, deviceId, id, ctx);
     return {
       provisioningId: id, kind, roleTarget: plan.target, fallbackAllowed: plan.fallbackAllowed, fallbackConfirm: plan.fallbackConfirm,
       deviceName, suggestedName, siteId: site ? site.id : null, ...(existingUuid ? { existingDeviceUuid: existingUuid } : {}), warnings,

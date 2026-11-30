@@ -115,6 +115,7 @@ async function targetsOf(id: string): Promise<BenchTargetView[]> {
   return r.rows.map((t) => ({
     tenantId: Number(t.tenant_id), tenantName: t.tenant_name, groupId: Number(t.group_id), groupPath: t.group_path ?? '',
     rolePolicy: t.role_policy, allowLegacyOwner: t.allow_legacy_owner === true, namePrefix: t.name_prefix ?? null, nameTemplate: t.name_template ?? null,
+    deviceTags: Array.isArray(t.device_tags) ? t.device_tags.map(String) : [],
     disableDevOptions: t.disable_dev_options === true, suspendedAt: iso(t.suspended_at), suspendedByPlatform: t.suspended_by_platform === true,
     createdAt: iso(t.created_at) as string,
   }));

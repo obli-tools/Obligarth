@@ -47,6 +47,8 @@ export function registerBenchAuditActions(): void {
     { name: 'bench.app_downloaded', criticality: 'standard', label: 'Bench station downloaded a required app' },
     // 28/11/2026: a conversion renamed the device (the name typed on the bench card), at its outcome completed.
     { name: 'bench.device_renamed', criticality: 'standard', label: 'Bench conversion renamed the device' },
+    // 30/11/2026: the tags of the target given to the device the bench prepares (bench_station_targets.device_tags).
+    { name: 'bench.device_tagged', criticality: 'standard', label: 'Bench station tagged the device' },
     // « Compléter les apps » of a device of this tenant asked by a technician without mdm.bench.operate in it (no bench
     // session since 28/11/2026: no longer written, kept for the entries already written).
     { name: 'bench.identity_probe_refused', criticality: 'protective', label: 'Bench completion refused: technician without the right' },

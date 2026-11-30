@@ -7658,6 +7658,11 @@
       "foreignTargets": "The station targets or provisions another tenant: remove those targets first.",
       "foreignTargetsList": "These targets are in another tenant: remove them first.",
       "noClient": "No client tenant."
+    },
+    "targetTags": {
+      "label": "Tags given to the devices",
+      "none": "none",
+      "hint": "Separated by commas, 5 at most. Added to each device the bench prepares, never removed."
     }
   },
   "sites": {

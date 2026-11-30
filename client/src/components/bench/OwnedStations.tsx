@@ -15,6 +15,7 @@ import { Button } from '@/components/common/Button';
 import { ToggleSwitch } from '@/components/common/ToggleSwitch';
 import { useConfirm, usePrompt } from '@/components/common/ConfirmDialog';
 import { NameTemplateDialog, NameTemplateField, templateCheck } from './NameTemplateField';
+import { TargetTagsField } from './TargetTagsField';
 import { StationStatusPill, cardCls, cardTitleCls, chipCls, fail, fieldCls, fmt, labelCls, useRolePolicyLabel } from './benchUi';
 
 // The bench stations a client tenant owns (lot BANC-T §4; /api/bench-stations, mdm.bench.manage; never in the master
@@ -196,6 +197,7 @@ function OwnedTargetRow({ station, target: x, act }: {
           : <span>{t('bench.nameTemplate.none') || 'none (prefix and ADB serial)'}{x.namePrefix ? <span className="ml-1 font-mono text-text-secondary">{x.namePrefix}</span> : null}</span>}
         <Button size="sm" variant="ghost" onClick={() => setEditing(true)}><Pencil className="mr-1 h-3.5 w-3.5" />{t('bench.nameTemplate.edit') || 'Change'}</Button>
       </div>
+      <TargetTagsField tags={x.deviceTags ?? []} editable onSave={(deviceTags) => patch({ deviceTags })} />
       {editing && (
         <NameTemplateDialog initial={x.nameTemplate} target={x.groupPath} onClose={() => setEditing(false)}
           onSave={async (nameTemplate) => {

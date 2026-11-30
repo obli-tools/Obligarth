@@ -3,6 +3,7 @@ import { truncateSerial, type BenchIdentityState } from '@obligarth/shared';
 import { audit } from '../audit';
 import { raiseInTx } from '../apple/alerts/service';
 import { LEGACY_AGENT_ACTOR } from '../legacyAgent/actor';
+import { applyTargetTags } from './targetTags';
 
 // =============================================================================
 // The enrollment by a token of a bench station (lot BANC §3.4), in the enrollment's transaction (tenant context,
@@ -87,6 +88,11 @@ export async function checkBenchEnrollment(trx: Knex.Transaction, tenantId: numb
 
 /** The provisioning enrolled, in the same transaction as the device's creation. */
 export async function linkBenchEnrollment(trx: Knex.Transaction, tenantId: number, link: BenchEnrollmentLink, deviceId: number): Promise<void> {
-  await trx('bench_provisionings').where({ tenant_id: tenantId, id: link.provisioningId, state: 'token_issued' })
-    .update({ state: 'enrolled', device_id: deviceId, updated_at: new Date() });
+  const rows = await trx('bench_provisionings').where({ tenant_id: tenantId, id: link.provisioningId, state: 'token_issued' })
+    .update({ state: 'enrolled', device_id: deviceId, updated_at: new Date() }).returning(['group_id']) as Array<{ group_id: number | null }>;
+  // 30/11/2026: the tags of the target (bench_station_targets.device_tags), before the bench installs the apps.
+  const groupId = rows[0]?.group_id;
+  if (groupId !== null && groupId !== undefined) {
+    await applyTargetTags(trx, tenantId, link.stationId, Number(groupId), deviceId, link.provisioningId, await audit.fromDbActor(LEGACY_AGENT_ACTOR, tenantId));
+  }
 }
