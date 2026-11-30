@@ -279,8 +279,21 @@ console.log('[5] Windows GUI subsystem, proven on a copy…');
     rmSync(proof, { force: true });
     if (said !== `ok ${version}`) refuse(`--self-test wrote "${said.slice(0, 60)}" with no console attached`, [exe, guiCopy]);
   }
+  // 30/11/2026: the copy just ran (--version, --self-test): Windows or the antivirus may still hold it for a moment after
+  // its exit (EBUSY on the rename, twice in a row on the build PC). Tried again for up to 30 s, then copied instead.
   rmSync(exe, { force: true });
-  renameSync(guiCopy, exe);
+  let moved = false;
+  for (let i = 0; i < 60 && !moved; i++) {
+    try { renameSync(guiCopy, exe); moved = true; } catch (err) {
+      if (!['EBUSY', 'EPERM', 'EACCES'].includes(err.code)) throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+    }
+  }
+  if (!moved) {
+    copyFileSync(guiCopy, exe);
+    try { rmSync(guiCopy, { force: true }); } catch { /* left in the temporary build folder */ }
+  }
+  if (readSubsystem(readFileSync(exe)) !== SUBSYSTEM_GUI) refuse('the GUI copy did not land on the exe', [exe]);
 }
 for (const f of [bundle, blob, seaConfig]) rmSync(f, { force: true });
 
