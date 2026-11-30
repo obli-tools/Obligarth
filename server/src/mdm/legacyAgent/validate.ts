@@ -1,6 +1,6 @@
 import { X509Certificate } from 'node:crypto';
 import {
-  AGENT_DPM_FIELDS, AGENT_KIOSK_BLOCK_KEYS, AGENT_REQUIRED_APP_MODES, AGENT_KNOX_FIELDS, AGENT_SECRET_PURPOSES, AGENT_WIPE_KEY, LEGACY_AGENT_POLICY_LIMITS as L,
+  AGENT_DPM_FIELDS, AGENT_KIOSK_BLOCK_KEYS, AGENT_PERMISSION_GRANT_STATES, AGENT_REQUIRED_APP_MODES, AGENT_KNOX_FIELDS, AGENT_SECRET_PURPOSES, AGENT_WIPE_KEY, LEGACY_AGENT_POLICY_LIMITS as L,
   LEGACY_AGENT_SECTION_ITEM, agentPathKey, isAgentFilePath, isAgentPackageName, isAgentTemplateVariable, isAgentTileUrl,
   isIntentUriWellFormed, isOwnAgentPackage, isReservedKnoxListPackage, isSecretRef, isSecretValue, isUnsafeIntentUri, isValidSsid,
   normalizeIntentUri, variablesInString,
@@ -11,7 +11,8 @@ import {
 // Validation of the section legacyAgent of a policy version (lot PONT-POL §4),
 // the bridge agent's: files deposited, Wi-Fi networks, the soft kiosk, the
 // device-administrator and Knox restrictions, the CAs of the system store, the
-// managed configuration of apps (agent 1.4.2, lot P1-QR §6 ter), the required apps
+// managed configuration of apps (agent 1.4.2, lot P1-QR §6 ter), the screen lock PIN
+// (agent 1.5.3, a template of digits and variables), the required apps
 // (server-side only: packages of the tenant's store, returned in packageRefs for
 // the caller to check: missingPackages).
 // Pure (it mirrors android/validate.ts): unknown keys and wrong types refused,
@@ -172,6 +173,7 @@ function noVariables(x: Ctx, v: unknown, at: Array<string | number>, depth = 0):
     for (const [k, e] of Object.entries(v)) {
       if (at.length >= 3 && at[0] === 'files' && at[2] === 'source' && k === 'text') continue;
       if (at.length >= 4 && at[0] === 'appConfigs' && at[2] === 'entries' && k === 'template') continue;
+      if (at.length === 1 && at[0] === 'screenLock' && k === 'pinTemplate') continue;
       noVariables(x, e, [...at, k], depth + 1);
     }
   }
@@ -454,6 +456,51 @@ function validateAppConfigs(x: Ctx, raw: unknown): void {
   });
 }
 
+/**
+ * The screen lock PIN (agent:screenLock, agent 1.5.3, owner of the device only): {pinTemplate} only, 1 to 64 characters
+ * made of digits and {{variable}} placeholders, every variable a known one. The PIN it renders (4 to 16 digits) is checked
+ * per device at the compilation (pin_invalid). No secret: the template is a rule of the policy, not the PIN itself.
+ */
+function validateScreenLock(x: Ctx, raw: unknown): void {
+  const at = ['screenLock'];
+  if (!isObj(raw)) { x.add(at, 'type_mismatch'); return; }
+  x.keys(raw, ['pinTemplate'], at);
+  const tpl = raw.pinTemplate;
+  if (tpl === undefined) { x.add([...at, 'pinTemplate'], 'required'); return; }
+  if (typeof tpl !== 'string') { x.add([...at, 'pinTemplate'], 'type_mismatch'); return; }
+  if (tpl.length < 1 || tpl.length > L.screenLockTemplateMax || !/^(?:[0-9]|\{\{[^{}]*\}\})+$/.test(tpl)) {
+    x.add([...at, 'pinTemplate'], 'invalid_content');
+    return;
+  }
+  if (variablesInString(tpl, isAgentTemplateVariable).unknown.length) x.add([...at, 'pinTemplate'], 'unknown_variable');
+}
+
+/**
+ * The runtime permission grants (agent:grant[<package>/<permission>]): 64 at most, {package, permission, state} only, a
+ * package other than the agent's, a permission name as the agent reads it, one grant per package and permission. No
+ * secret, no variable: the same for every device.
+ */
+function validatePermissionGrants(x: Ctx, raw: unknown): void {
+  if (!Array.isArray(raw)) { x.add(['permissionGrants'], 'type_mismatch'); return; }
+  if (raw.length > L.permissionGrants) { x.add(['permissionGrants'], 'too_many_entries'); return; }
+  const seen = new Set<string>();
+  raw.forEach((g, i) => {
+    const at: Array<string | number> = ['permissionGrants', i];
+    if (!isObj(g)) { x.add(at, 'type_mismatch'); return; }
+    x.keys(g, ['package', 'permission', 'state'], at);
+    const { package: pkg, permission, state } = g;
+    if (!isAgentPackageName(pkg)) x.add([...at, 'package'], 'package_invalid');
+    else if (isOwnAgentPackage(pkg)) x.add([...at, 'package'], 'package_reserved');
+    if (typeof permission !== 'string' || permission.length > L.permissionMax || !L.permissionRe.test(permission)) {
+      x.add([...at, 'permission'], 'invalid_content');
+    } else if (typeof pkg === 'string') {
+      const k = `${pkg}/${permission}`;
+      if (seen.has(k)) x.add([...at, 'permission'], 'duplicate_value'); else seen.add(k);
+    }
+    if (typeof state !== 'string' || !(AGENT_PERMISSION_GRANT_STATES as readonly string[]).includes(state)) x.add([...at, 'state'], 'out_of_range');
+  });
+}
+
 /** Validates the section legacyAgent (pure). */
 export function validateLegacyAgentSection(raw: unknown, o: LegacyAgentValidationOptions): LegacyAgentValidation {
   const x = new Ctx();
@@ -462,7 +509,7 @@ export function validateLegacyAgentSection(raw: unknown, o: LegacyAgentValidatio
     section: x.issues.length ? null : normalise(raw as LegacyAgentPolicySection),
   });
   if (!isObj(raw)) { x.add([], 'invalid_content'); return done([]); }
-  x.keys(raw, ['files', 'wifi', 'wifiRemove', 'kiosk', 'dpm', 'knox', 'certs', 'appConfigs', 'confirmBenchLockout', 'requiredApps'], []);
+  x.keys(raw, ['files', 'wifi', 'wifiRemove', 'kiosk', 'dpm', 'knox', 'certs', 'appConfigs', 'screenLock', 'permissionGrants', 'confirmBenchLockout', 'requiredApps'], []);
   noVariables(x, raw, []);
   // Lot BANC (D16, §7.3): Knox usbDebugging=false cuts ADB, hence the bench station: never without an explicit
   // confirmation stored with the section. A policy published before keeps being delivered (the publication and the
@@ -477,6 +524,8 @@ export function validateLegacyAgentSection(raw: unknown, o: LegacyAgentValidatio
   if (raw.knox !== undefined) validateKnox(x, raw.knox, raw.kiosk);
   if (raw.certs !== undefined) validateCerts(x, raw.certs);
   if (raw.appConfigs !== undefined) validateAppConfigs(x, raw.appConfigs);
+  if (raw.screenLock !== undefined) validateScreenLock(x, raw.screenLock);
+  if (raw.permissionGrants !== undefined) validatePermissionGrants(x, raw.permissionGrants);
   if (raw.requiredApps !== undefined) validateRequiredApps(x, raw.requiredApps);
   return done(wipe);
 }

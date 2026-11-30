@@ -1016,14 +1016,19 @@
     },
     "keys": {
       "appconfig": "App configuration",
-      "requiredApp": "Required app"
+      "requiredApp": "Required app",
+      "screenLock": "Screen lock"
     },
     "codes": {
       "appconfig_applied": "Configuration of the app set",
       "appconfig_not_owner": "Needs the agent as device owner",
       "appconfig_failed": "Configuration of the app failed",
       "package_conflict": "App already configured by another policy",
-      "appconfig_too_large": "App configuration too large for this device"
+      "appconfig_too_large": "App configuration too large for this device",
+      "screen_lock_set": "Screen lock PIN set",
+      "screen_lock_kept": "Lock already on the device, kept",
+      "screen_lock_failed": "Screen lock PIN not set",
+      "pin_invalid": "PIN rendered outside 4 to 16 digits"
     },
     "appConfig": {
       "intro": "Values handed to apps as their managed configuration (the app reads them through RestrictionsManager).",
@@ -1129,6 +1134,13 @@
     },
     "itemStates": {
       "warning": "Warning"
+    },
+    "screenLock": {
+      "title": "Screen lock PIN",
+      "ownerOnly": "Device owner, agent 1.5.3",
+      "hint": "Set only on a phone without a lock: a phone that already has one keeps it. Digits and variables only, 4 to 16 digits once rendered for the device (otherwise it is not sent to it).",
+      "invalid": "Digits and variables only, 64 characters at most.",
+      "label": "PIN template"
     }
   },
   "mdm": {

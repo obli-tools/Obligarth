@@ -321,6 +321,17 @@ export interface BenchRequiredAppView {
   mode: 'install' | 'minVersion';
 }
 
+/**
+ * A runtime permission the bench station applies by ADB (`pm grant` / `pm revoke`) after the apps: the grants of the
+ * policies of the device (agent:grant[<package>/<permission>]), whatever its role. 'default' is left to the agent (an
+ * owner resets it; ADB cannot).
+ */
+export interface BenchPermissionGrantView {
+  packageName: string;
+  permission: string;
+  state: 'granted' | 'denied';
+}
+
 /** POST /api/bench/v1/provisionings/apps: the provisioning « compléter les apps » of a device already enrolled. */
 export interface BenchAppsPlanAnswer {
   provisioningId: string;

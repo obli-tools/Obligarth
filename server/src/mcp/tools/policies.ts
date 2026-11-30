@@ -2,7 +2,7 @@ import type { Request } from 'express';
 import type { Knex } from 'knex';
 import { z } from 'zod';
 import {
-  ASSIGNMENT_PRIORITY, LEGACY_AGENT_POLICY_LIMITS as L, POLICY_PUBLISH_ACTION, POLICY_STATES, isAgentTemplateVariable, parseAgentKey,
+  ASSIGNMENT_PRIORITY, LEGACY_AGENT_POLICY_LIMITS as L, POLICY_PUBLISH_ACTION, POLICY_STATES, agentGrantInstance, isAgentTemplateVariable, parseAgentKey,
   variablesInString, type AssignmentChange, type JsonValue, type LegacyAgentPolicySection, type PolicyContentV1, type PolicyImpact,
 } from '@obligarth/shared';
 import { audit } from '../../audit';
@@ -121,7 +121,7 @@ function upsertBy<T>(list: T[] | undefined, match: (x: T) => boolean, item: T | 
 /**
  * One setting of the section of the bridge agent set or removed (value null) by its key, as the resolution names it
  * (agent:file[<id>], agent:wifi[<ssid>], agent:wifi.remove[<ssid>], agent:kiosk, agent:dpm.<field>, agent:knox.<field>,
- * agent:cert[<id>], agent:appconfig:<id>). The value is the setting as get_policy_version shows it (the id or the SSID of an instance comes
+ * agent:cert[<id>], agent:appconfig:<id>, agent:screenLock). The value is the setting as get_policy_version shows it (the id or the SSID of an instance comes
  * from the key). The section is then validated by the console's saving of the draft.
  */
 export function patchAgentSection(section: LegacyAgentPolicySection | undefined | null, key: string, value: unknown): LegacyAgentPolicySection {
@@ -154,6 +154,16 @@ export function patchAgentSection(section: LegacyAgentPolicySection | undefined 
     case 'kiosk':
       if (remove) delete s.kiosk; else s.kiosk = v as never;
       break;
+    case 'screenLock':
+      if (remove) delete s.screenLock; else s.screenLock = v as never;
+      break;
+    case 'grant': {
+      const g = agentGrantInstance(p!.instance);
+      if (!g) badPatch(key, 'agent:grant[<package>/<permission>] is expected');
+      set('permissionGrants', upsertBy(s.permissionGrants, (x) => x?.package === g!.package && x?.permission === g!.permission,
+        remove ? null : { package: g!.package, permission: g!.permission, state: v.state } as never));
+      break;
+    }
     case 'dpm':
     case 'knox': {
       const rec = { ...((s[p!.family] as Record<string, JsonValue> | undefined) ?? {}) };
@@ -314,7 +324,7 @@ async function consoleChanges(q: Knex, tenant: number, changes: z.infer<typeof M
 
 // ── Tools ────────────────────────────────────────────────────────────────────
 
-const PATCH_HELP = 'A patch sets one setting of the agent section by its key (agent:file[<id>], agent:wifi[<ssid>], agent:wifi.remove[<ssid>], agent:kiosk, agent:dpm.<field>, agent:knox.<field>, agent:cert[<id>], agent:appconfig:<id>); value null removes it; the value is the setting as get_policy_version shows it (a store file: {"paths": [...], "allowAppDataDir": true, "source": {"kind": "template", "text": "...", "encoding": "json"}}; the managed configuration of an app (agent 1.4.2, device owner only): {"package": "<package>", "entries": [{"key": "<key>", "template": "<text with {{variables}}>"}]}, 1 to 50 entries, strings only; the kiosk: {"enabled", "tiles": [...], "exitPin": {"$secret": "<id>"}, ...}, each tile {"id" (lower-case letters, digits, - and _, 48 at most), "label", "action": {"type": "app", "package"} | {"type": "intent", "uri"} | {"type": "url", "url"}}).';
+const PATCH_HELP = 'A patch sets one setting of the agent section by its key (agent:file[<id>], agent:wifi[<ssid>], agent:wifi.remove[<ssid>], agent:kiosk, agent:dpm.<field>, agent:knox.<field>, agent:cert[<id>], agent:appconfig:<id>, agent:screenLock, agent:grant[<package>/<permission>]); value null removes it; the value is the setting as get_policy_version shows it (a runtime permission grant (applied by the bench station by ADB in any mode, then by the agent 1.4.0 on a device it owns): {"state": "granted" | "denied" | "default"}; a store file: {"paths": [...], "allowAppDataDir": true, "source": {"kind": "template", "text": "...", "encoding": "json"}}; the managed configuration of an app (agent 1.4.2, device owner only): {"package": "<package>", "entries": [{"key": "<key>", "template": "<text with {{variables}}>"}]}, 1 to 50 entries, strings only; the screen lock PIN (agent 1.5.3, device owner only, set only on a device without a secure lock: an existing lock is never replaced): {"pinTemplate": "<digits and {{variables}}, 64 characters at most>"}, 4 to 16 digits once rendered for the device (pin_invalid otherwise); the kiosk: {"enabled", "tiles": [...], "exitPin": {"$secret": "<id>"}, ...}, each tile {"id" (lower-case letters, digits, - and _, 48 at most), "label", "action": {"type": "app", "package"} | {"type": "intent", "uri"} | {"type": "url", "url"}}).';
 const SECRET_HELP = 'Secrets (Wi-Fi password, kiosk PIN) are never written here: reference a secret of the vault {"$secret": "<id>"} (the one the version already holds); a value typed in is refused.';
 
 export function registerPolicyTools(): void {

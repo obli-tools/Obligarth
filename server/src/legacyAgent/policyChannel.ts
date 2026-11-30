@@ -9,13 +9,16 @@
 // the agent reports each as error/<code>. Only a body above the size limit is a problem (compile:body_too_large). The
 // hash of the body never derives from a secret. The managed configuration of apps (agent:appconfig:<id>, agent 1.4.2,
 // lot P1-QR §6 ter) goes in appConfigs, each template rendered as text; the key is absent when there is none, so the
-// bodies of the devices without one keep their hash. The required apps (agent:requiredApp[…]) are resolved but never
+// bodies of the devices without one keep their hash. The screen lock PIN (agent:screenLock, agent 1.5.3) goes in
+// screenLock {key, pin}, its template rendered as text, a PIN outside 4 to 16 digits dropped (pin_invalid), the key absent
+// when there is none (same rule). The runtime permission grants (agent:grant[<package>/<permission>], agent 1.4.0, the
+// owner of the device only) go in permissionGrants {key, package, permission, state}, absent when there is none. The required apps (agent:requiredApp[…]) are resolved but never
 // compiled: the server installs them (requiredApps.ts); a device with only them gets no artifact, the body, hash and
 // sources of the others are unchanged. No I/O in compile. A device whose desired state changes has its long
 // wait woken after the commit; any other takes the change at its next poll.
 import { createHash } from 'node:crypto';
 import {
-  AGENT_KIOSK_KEY, AGENT_WIPE_KEY, LEGACY_AGENT_POLICY_ARTIFACT_KEY, LEGACY_AGENT_POLICY_FORMAT, LEGACY_AGENT_POLICY_LIMITS as L,
+  AGENT_KIOSK_KEY, AGENT_SCREEN_LOCK_KEY, AGENT_WIPE_KEY, LEGACY_AGENT_POLICY_ARTIFACT_KEY, LEGACY_AGENT_POLICY_FORMAT, LEGACY_AGENT_POLICY_LIMITS as L,
   LEGACY_AGENT_SETTING_PREFIX, agentPathKey, isAgentTemplateVariable, isServerOnlyAgentKey, parseAgentKey,
   type AgentPolicyDropCode, type JsonValue,
 } from '@obligarth/shared';
@@ -186,6 +189,23 @@ export function compileAgentPolicy(device: ResolutionDevice, settings: ResolvedS
     drop(x.key, 'appconfig_too_large');
   }
 
+  // The screen lock PIN (agent:screenLock, agent 1.5.3): the template rendered as text for the device; a variable without a
+  // value leaves it out (the resolution already said variable_unresolved), a PIN outside 4 to 16 digits is dropped
+  // (pin_invalid). The rendered PIN is never logged; the key is absent when there is none, so the other bodies keep
+  // their hash.
+  let screenLock: Obj | null = null;
+  // The runtime permission grants (agent:grant[...], agent 1.4.0) go in permissionGrants, absent when there is none.
+  const grants: Obj[] = [];
+  for (const c of kept) {
+    if (parseAgentKey(c.s.settingKey)?.family !== 'screenLock') continue;
+    const v = c.value as Obj;
+    const pin = renderTemplate(String(v?.pinTemplate ?? ''), 'text', (n) => variableValue(n as never, device, tenant, 'agent'));
+    if (pin === null) continue;   // unresolved: never set (the resolution says why)
+    if (!L.screenLockPinRe.test(pin)) { drop(c.s.settingKey, 'pin_invalid'); continue; }
+    screenLock = { key: AGENT_SCREEN_LOCK_KEY, pin };
+    keys[c.s.settingKey] = c.s.valueHash;
+  }
+
   const dpmValues = new Map<string, JsonValue>();
   for (const c of kept) {
     const k = parseAgentKey(c.s.settingKey);
@@ -193,7 +213,7 @@ export function compileAgentPolicy(device: ResolutionDevice, settings: ResolvedS
   }
   for (const c of kept) {
     const k = parseAgentKey(c.s.settingKey);
-    if (!k || k.family === 'file' || k.family === 'appconfig') continue;
+    if (!k || k.family === 'file' || k.family === 'appconfig' || k.family === 'screenLock') continue;
     const v = c.value;
     switch (k.family) {
       case 'wifi': {
@@ -217,6 +237,12 @@ export function compileAgentPolicy(device: ResolutionDevice, settings: ResolvedS
         dpm.push({ key: c.s.settingKey, field: k.field!, value: v });
         break;
       case 'knox': knox.push({ key: c.s.settingKey, field: k.field!, value: v }); break;
+      // A runtime permission grant (agent 1.4.0): the resolution keeps it for the owner of the device only.
+      case 'grant': {
+        const x = v as Obj;
+        grants.push({ key: c.s.settingKey, package: x.package, permission: x.permission, state: x.state });
+        break;
+      }
       case 'cert': {
         const x = v as Obj;
         certs.push({ key: c.s.settingKey, id: k.instance!, name: x.name, pem: x.pem });
@@ -247,6 +273,8 @@ export function compileAgentPolicy(device: ResolutionDevice, settings: ResolvedS
     wifi: wifi.sort(byKey as never), wifiRemove: wifiRemove.sort(byKey as never), dpm: dpm.sort(byKey as never), knox: knox.sort(byKey as never),
     certs: certs.sort(byKey as never), kiosk, blobs: [...blobs].sort(), dropped: dropped.sort(byKey) as unknown as JsonValue,
     ...(appConfigs.length ? { appConfigs: appConfigs.sort(byKey as never) } : {}),
+    ...(screenLock ? { screenLock } : {}),
+    ...(grants.length ? { permissionGrants: grants.sort(byKey as never) } : {}),
   };
   const canonical = canonicalJson(body);
   const hash = sha256Hex(canonicalJson({ channel: 'agent', identifier: 'policy', body }));

@@ -16,6 +16,12 @@ export const LEGACY_AGENT_POLICY_ARTIFACT_KEY = 'agent:policy';
 /** The first agent that applies the managed configuration of apps (family appconfig, 1.4.2, lot P1-QR §6 ter): an
  *  older one is never sent appConfigs, the resolution marks the setting agent_too_old. */
 export const LEGACY_AGENT_APPCONFIG_MIN_VERSION_CODE = 10402;
+/** The first agent that sets the screen lock PIN (agent:screenLock, 1.5.3, owner of the device only): an older one is never
+ *  sent screenLock, the resolution marks the setting agent_too_old. */
+export const LEGACY_AGENT_SCREENLOCK_MIN_VERSION_CODE = 10503;
+/** The first agent that applies the runtime permission grants of the owner (agent:grant[<package>/<permission>], 1.4.0):
+ *  an older one is never sent permissionGrants, the resolution marks the setting agent_too_old. */
+export const LEGACY_AGENT_GRANT_MIN_VERSION_CODE = 10400;
 /** policy.v on the wire. */
 export const LEGACY_AGENT_POLICY_FORMAT = 1;
 export const LEGACY_AGENT_SETTING_PREFIX = 'agent:';
@@ -56,16 +62,27 @@ export const LEGACY_AGENT_POLICY_LIMITS = {
   appConfigTotalBytes: 64 * 1024,
   /** The required apps of a section (server-side only, installed by the job legacy-agent.required-apps). */
   requiredApps: 32,
+  /** The screen lock PIN (agent:screenLock, agent 1.5.3): the characters of its template (digits and {{variables}}
+   *  only) and the PIN it renders for a device. */
+  screenLockTemplateMax: 64,
+  screenLockPinRe: /^[0-9]{4,16}$/,
+  /** The runtime permission grants (agent:grant[<package>/<permission>]): the agent reads 64 at most (Policy.MAX_GRANTS),
+   *  a permission name as the agent checks it (Policy.PERMISSION_RE, 200 characters at most). */
+  permissionGrants: 64,
+  permissionRe: /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$/,
+  permissionMax: 200,
 } as const;
 
 // ── Setting keys (one per inheritable unit) ──────────────────────────────────
 
-export type AgentKeyFamily = 'file' | 'wifi' | 'wifi.remove' | 'kiosk' | 'dpm' | 'knox' | 'cert' | 'appconfig' | 'requiredApp';
+export type AgentKeyFamily = 'file' | 'wifi' | 'wifi.remove' | 'kiosk' | 'dpm' | 'knox' | 'cert' | 'appconfig' | 'requiredApp' | 'screenLock' | 'grant';
 
 export const agentFileKey = (id: string): string => `agent:file[${id}]`;
 export const agentWifiKey = (ssid: string): string => `agent:wifi[${ssid}]`;
 export const agentWifiRemoveKey = (ssid: string): string => `agent:wifi.remove[${ssid}]`;
 export const AGENT_KIOSK_KEY = 'agent:kiosk';
+/** The screen lock PIN of the device (agent 1.5.3, owner of the device only): one setting for the whole section. */
+export const AGENT_SCREEN_LOCK_KEY = 'agent:screenLock';
 export const agentDpmKey = (field: string): string => `agent:dpm.${field}`;
 export const agentKnoxKey = (field: string): string => `agent:knox.${field}`;
 export const agentCertKey = (id: string): string => `agent:cert[${id}]`;
@@ -76,15 +93,25 @@ export const agentAppConfigKey = (id: string): string => `${AGENT_APPCONFIG_KEY_
 /** The prefix of a required app (agent:requiredApp[<package>]): resolved like the others, never sent to the agent. */
 export const AGENT_REQUIRED_APP_KEY_PREFIX = 'agent:requiredApp[';
 export const agentRequiredAppKey = (pkg: string): string => `agent:requiredApp[${pkg}]`;
+/** A runtime permission grant (agent 1.4.0, owner of the device; the bench station applies it by ADB in any mode). */
+export const AGENT_GRANT_KEY_PREFIX = 'agent:grant[';
+export const agentGrantKey = (pkg: string, permission: string): string => `agent:grant[${pkg}/${permission}]`;
+/** The package and the permission of the instance of a key agent:grant[<package>/<permission>]; null otherwise. */
+export function agentGrantInstance(instance: string | undefined): { package: string; permission: string } | null {
+  if (typeof instance !== 'string') return null;
+  const i = instance.indexOf('/');
+  return i > 0 && i < instance.length - 1 ? { package: instance.slice(0, i), permission: instance.slice(i + 1) } : null;
+}
 
 /** The family and the instance (or field) of an agent setting key; null when it is not one. */
 export function parseAgentKey(key: string): { family: AgentKeyFamily; instance?: string; field?: string } | null {
   if (typeof key !== 'string' || !key.startsWith(LEGACY_AGENT_SETTING_PREFIX)) return null;
   const rest = key.slice(LEGACY_AGENT_SETTING_PREFIX.length);
   if (rest === 'kiosk') return { family: 'kiosk' };
+  if (rest === 'screenLock') return { family: 'screenLock' };
   const app = /^appconfig:(.+)$/s.exec(rest);
   if (app) return { family: 'appconfig', instance: app[1] };
-  const inst = /^(file|wifi\.remove|wifi|cert|requiredApp)\[(.+)\]$/s.exec(rest);
+  const inst = /^(file|wifi\.remove|wifi|cert|requiredApp|grant)\[(.+)\]$/s.exec(rest);
   if (inst) return { family: inst[1] as AgentKeyFamily, instance: inst[2] };
   const fld = /^(dpm|knox)\.([A-Za-z][A-Za-z0-9]{0,63})$/.exec(rest);
   if (fld) return { family: fld[1] as AgentKeyFamily, field: fld[2] };
@@ -382,6 +409,14 @@ export interface AgentAppConfigEntry { key: string; template: string }
  *  DevicePolicyManager.setApplicationRestrictions, each template rendered per device by the server. */
 export interface AgentAppConfigItem { id: string; package: string; entries: AgentAppConfigEntry[] }
 
+/** The screen lock PIN of the section (agent:screenLock): its template, digits and {{variables}} only. */
+export interface AgentScreenLock { pinTemplate: string }
+
+/** A runtime permission grant (agent:grant[<package>/<permission>]): the owner of the device sets its state
+ *  (setPermissionGrantState, agent 1.4.0); the bench station applies granted/denied by ADB (pm grant/revoke) whatever the
+ *  role, so a device the agent only administers gets it at the bench. */
+export interface AgentPermissionGrant { package: string; permission: string; state: AgentPermissionGrantState }
+
 /** How a required app is enforced: installed when absent, or also when its versionCode is below the package's. */
 export const AGENT_REQUIRED_APP_MODES = ['install', 'minVersion'] as const;
 export type AgentRequiredAppMode = typeof AGENT_REQUIRED_APP_MODES[number];
@@ -405,6 +440,13 @@ export interface LegacyAgentPolicySection {
   certs?: AgentCertItem[];
   /** The managed configuration of apps (agent 1.4.2, owner of the device only, §6 ter). */
   appConfigs?: AgentAppConfigItem[];
+  /** The screen lock PIN (agent:screenLock, agent 1.5.3, owner of the device only): a template rendered per device by
+   *  the server (4 to 16 digits once rendered), set only on a device without a secure lock; a lock already there is
+   *  never replaced. */
+  screenLock?: AgentScreenLock;
+  /** The runtime permission grants (agent:grant[<package>/<permission>]): applied by the bench station by ADB in any
+   *  mode, then kept by the agent on a device it owns (agent 1.4.0); never sent to a device the agent only administers. */
+  permissionGrants?: AgentPermissionGrant[];
   /** Lot BANC (D16): the explicit confirmation a restriction that cuts ADB needs (Knox usbDebugging=false): the device
    *  can no longer go back to a bench station without a bench window or a reset. */
   confirmBenchLockout?: true;
@@ -445,6 +487,10 @@ export const AGENT_POLICY_ITEM_CODES = [
   // Agent 1.4.2 (lot P1-QR §6 ter): the managed configuration of an app set (compliant), refused to an agent that only
   // administers the device (non-compliant), failed (error); app_missing (pending) until the app is installed.
   'appconfig_applied', 'appconfig_not_owner', 'appconfig_failed',
+  // Agent 1.5.3, owner of the device only (agent:screenLock): the PIN set on a device that had no secure lock (set), a
+  // lock already there never replaced (kept), the PIN refused or not set (failed). pin_invalid: the compile-time drop of
+  // a PIN rendered outside 4 to 16 digits (body.dropped), reported by the agent as error/pin_invalid.
+  'screen_lock_set', 'screen_lock_kept', 'screen_lock_failed', 'pin_invalid',
 ] as const;
 export type AgentPolicyItemCode = typeof AGENT_POLICY_ITEM_CODES[number];
 
@@ -485,6 +531,7 @@ export type AgentOwnerField = typeof AGENT_OWNER_FIELDS[number]['field'];
 
 /** The states of a permission grant of the owner (`permissionGrants: [{key: 'agent:grant[<package>/<permission>]', …}]`). */
 export const AGENT_PERMISSION_GRANT_STATES = ['granted', 'denied', 'default'] as const;
+export type AgentPermissionGrantState = typeof AGENT_PERMISSION_GRANT_STATES[number];
 /** The types of the system update policy of the owner (`systemUpdate: {key: 'agent:systemUpdate', type, windowStartMin,
  *  windowEndMin}`, minutes of the day 0..1439 for a window). */
 export const AGENT_SYSTEM_UPDATE_TYPES = ['automatic', 'windowed', 'postpone'] as const;
@@ -493,7 +540,7 @@ export const AGENT_POLICY_CODE_RE = /^[a-z_]{1,48}$/;
 
 /** The drops of the compilation: the item leaves the body, the artifact stays deliverable. */
 export const AGENT_POLICY_DROP_CODES = ['path_conflict', 'inline_too_large', 'template_too_large', 'invalid_json', 'wipe_without_password',
-  'foreign_tenant_resource', 'package_conflict', 'appconfig_too_large'] as const;
+  'foreign_tenant_resource', 'package_conflict', 'appconfig_too_large', 'pin_invalid'] as const;
 export type AgentPolicyDropCode = typeof AGENT_POLICY_DROP_CODES[number];
 
 export interface AgentPolicyReportItem { key: string; state: AgentPolicyItemState; code: string; detail?: string }

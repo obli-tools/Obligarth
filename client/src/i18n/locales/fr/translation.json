@@ -6854,7 +6854,8 @@
       "restrictions": "Restrictions",
       "certs": "Certificats",
       "appConfigs": "Configuration des applis",
-      "requiredApps": "Apps obligatoires"
+      "requiredApps": "Apps obligatoires",
+      "permissionGrants": "Permissions"
     },
     "actions": {
       "minutes": "Minutes (1 à 240)",
@@ -7074,7 +7075,8 @@
       "knox": "Knox",
       "cert": "Certificat",
       "appconfig": "Configuration d’appli",
-      "requiredApp": "App obligatoire"
+      "requiredApp": "App obligatoire",
+      "screenLock": "Verrouillage de l’écran"
     },
     "itemStates": {
       "compliant": "Conforme",
@@ -7172,7 +7174,11 @@
       "appconfig_not_owner": "Demande l’agent propriétaire de l’appareil",
       "appconfig_failed": "Échec de la configuration de l’appli",
       "package_conflict": "Appli déjà configurée par une autre politique",
-      "appconfig_too_large": "Configuration de l’appli trop volumineuse pour cet appareil"
+      "appconfig_too_large": "Configuration de l’appli trop volumineuse pour cet appareil",
+      "screen_lock_set": "Code de verrouillage défini",
+      "screen_lock_kept": "Verrouillage déjà en place, conservé",
+      "screen_lock_failed": "Code de verrouillage non défini",
+      "pin_invalid": "Code obtenu hors de 4 à 16 chiffres"
     },
     "store": {
       "date": "Ajouté le",
@@ -7355,6 +7361,28 @@
         "restrictedAll": "La matrice de restrictions de ce tenant demande une personne sur legacy_agent.apps : aucune app obligatoire n'est installée automatiquement.",
         "restrictedPartial": "La matrice de restrictions de ce tenant demande une personne sur legacy_agent.apps pour certains appareils ou groupes : les apps obligatoires ne leur sont pas installées automatiquement."
       }
+    },
+    "screenLock": {
+      "title": "Code de verrouillage de l’écran",
+      "ownerOnly": "Propriétaire de l’appareil, agent 1.5.3",
+      "hint": "Défini seulement sur un téléphone sans verrouillage : un téléphone qui en a déjà un le garde. Chiffres et variables uniquement, 4 à 16 chiffres une fois calculé pour l’appareil (sinon il ne lui est pas envoyé).",
+      "invalid": "Chiffres et variables uniquement, 64 caractères au plus.",
+      "label": "Modèle du code"
+    },
+    "grants": {
+      "title": "Permissions des applis",
+      "scope": "Station de banc ; puis propriétaire de l’appareil, agent 1.4.0",
+      "hint": "La station de banc accorde ou refuse ces permissions par ADB sur chaque téléphone qu’elle prépare, administrateur ou propriétaire. Sur un téléphone dont l’agent est propriétaire, l’agent les maintient ensuite ; un téléphone seulement administré garde ce que le banc a posé.",
+      "none": "Aucune permission gérée.",
+      "granted": "Accordée",
+      "denied": "Refusée",
+      "default": "Laissée à l’utilisateur",
+      "package": "Paquet",
+      "permission": "Permission",
+      "add": "Ajouter",
+      "addStorage": "Stockage (lecture et écriture)",
+      "packageInvalid": "Un nom de paquet Android, par exemple com.example.app.",
+      "full": "64 permissions au plus."
     }
   },
   "bench": {
@@ -7412,6 +7440,7 @@
       "account_app_enabled": "Appli des comptes réactivée",
       "account_app_enable_failed": "Appli des comptes non réactivée",
       "mdm_removed": "Ancien MDM désinstallé",
+      "clock_wrong": "Heure du téléphone fausse malgré la mise à l’heure réseau",
       "mdm_remove_failed": "Ancien MDM non désinstallé",
       "mdm_owner_kept": "Ancien MDM propriétaire de l’appareil (réinitialisation nécessaire)",
       "accounts_hide_refused": "Comptes impossibles à masquer",

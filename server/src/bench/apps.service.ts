@@ -1,7 +1,10 @@
 import path from 'node:path';
 import type { Knex } from 'knex';
 import { z } from 'zod';
-import { MASTER_TENANT_ID, truncateSerial, type BenchAppsPlanAnswer, type BenchRequiredAppView } from '@obligarth/shared';
+import {
+  AGENT_GRANT_KEY_PREFIX, MASTER_TENANT_ID, agentGrantInstance, parseAgentKey, truncateSerial,
+  type AgentPermissionGrant, type BenchAppsPlanAnswer, type BenchPermissionGrantView, type BenchRequiredAppView,
+} from '@obligarth/shared';
 import { audit } from '../audit';
 import { db } from '../db';
 import { asNone, asTenant } from '../db/context';
@@ -79,6 +82,38 @@ export async function provisioningApps(station: StationLookup, id: string): Prom
   const { tenantId, deviceId } = await appsDevice(station, id);
   const { items } = await asTenant(tenantId, stationActor(station.id), () => benchRequiredApps(tenantId, deviceId));
   return { tenantId, deviceId, items };
+}
+
+/**
+ * GET /v1/provisionings/:id/grants (30/11/2026): the runtime permissions of the policies of the device of this
+ * provisioning (agent:grant[<package>/<permission>]) that the bench applies by ADB, whatever its role: the settings the
+ * resolution kept for it, those set aside only because the agent is not the owner (enrollment_type_unsupported) or too old
+ * (agent_too_old; the bench updates it) included. 'default' is left to the agent (ADB cannot reset a grant state).
+ */
+export async function provisioningGrants(station: StationLookup, id: string): Promise<BenchPermissionGrantView[]> {
+  const { tenantId, deviceId } = await appsDevice(station, id);
+  return asTenant(tenantId, stationActor(station.id), async () => {
+    const rows = await db('device_effective_settings')
+      .where({ tenant_id: tenantId, device_id: deviceId, source_type: 'policy', removed: false })
+      .whereRaw('source_tenant_id = tenant_id')
+      .where('setting_key', 'like', `${AGENT_GRANT_KEY_PREFIX}%`)
+      .where((q) => q.where('availability', 'available').orWhereIn('unavailable_reason', ['enrollment_type_unsupported', 'agent_too_old']))
+      .select('setting_key', 'source_version_id') as Array<{ setting_key: string; source_version_id: number | string }>;
+    if (rows.length === 0) return [];
+    const versionIds = [...new Set(rows.map((r) => Number(r.source_version_id)).filter((n) => Number.isSafeInteger(n)))];
+    const versions = await db('policy_versions').where('tenant_id', tenantId).whereIn('id', versionIds)
+      .select('id', db.raw("content->'sections'->'legacyAgent'->'permissionGrants' AS grants")) as Array<{ id: number; grants: unknown }>;
+    const byVersion = new Map(versions.map((v) => [Number(v.id), Array.isArray(v.grants) ? v.grants as AgentPermissionGrant[] : []]));
+    const out: BenchPermissionGrantView[] = [];
+    for (const r of rows) {
+      const g = agentGrantInstance(parseAgentKey(r.setting_key)?.instance);
+      if (!g) continue;
+      const entry = (byVersion.get(Number(r.source_version_id)) ?? []).find((x) => x?.package === g.package && x?.permission === g.permission);
+      if (!entry || (entry.state !== 'granted' && entry.state !== 'denied')) continue;
+      out.push({ packageName: g.package, permission: g.permission, state: entry.state });
+    }
+    return out.sort((a, b) => (`${a.packageName}/${a.permission}` < `${b.packageName}/${b.permission}` ? -1 : 1));
+  });
 }
 
 /** The file of an app of the list of this provisioning (null: not one of them). */

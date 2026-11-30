@@ -15,7 +15,7 @@ import {
   stationTargets, stationTenants, type Origin,
 } from './provisioning.service';
 import { createBenchReleaseRouter } from './release.routes';
-import { AppsPlanBody, completionLimiter, isProvisioningId, packageFile, planAppsCompletion, provisioningApps } from './apps.service';
+import { AppsPlanBody, completionLimiter, isProvisioningId, packageFile, planAppsCompletion, provisioningApps, provisioningGrants } from './apps.service';
 import { cleanLabel, normaliseStationToken, registerStation, stationTokenHash, stationVerificationCode } from './stations.service';
 
 // =============================================================================
@@ -233,6 +233,11 @@ export function createBenchStationRouter(): Router {
     const s = assertApprovedBenchStation(req);
     const { items } = await provisioningApps(s, String(req.params.id).toLowerCase());
     res.json({ success: true, data: items });
+  }));
+
+  v1.get('/provisionings/:id/grants', wrap(async (req, res) => {
+    const s = assertApprovedBenchStation(req);
+    res.json({ success: true, data: await provisioningGrants(s, String(req.params.id).toLowerCase()) });
   }));
 
   v1.get('/packages/:sha256', wrap(async (req, res) => {

@@ -91,7 +91,9 @@ async function siteDevices(q: Q, tenantId: number, visible: Visible, siteIds: st
     .orderBy('d.label').orderBy('d.id')
     .select('d.id', 'd.label', 'd.platform', 'd.management_channel', 'd.group_id', 'd.site_id', 'd.last_checkin_at', 'd.storage_available_bytes',
       'la.agent_version_code', 'la.agent_version_name', 'la.admin_active', 'la.revoked_at',
-      // The files apart from the managed configurations of apps: "file not created" sends the store to the files.
+      // The files apart from the managed configurations of apps: "file not created" sends the store to the files. The
+      // screen lock PIN (agent:screenLock) is left counted here on purpose: its template lacks a value of the site as a
+      // file's does (the same "fill in the value X of the site"), no reason of its own for one setting.
       q.raw(`(SELECT count(*)::int FROM device_effective_settings x
                WHERE x.tenant_id = d.tenant_id AND x.device_id = d.id AND NOT x.removed
                  AND x.unavailable_reason = 'variable_unresolved' AND x.setting_key LIKE 'agent:%'

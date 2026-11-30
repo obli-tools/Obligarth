@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   BENCH_ERROR_CODES, BENCH_OWNER_MIN_VERSION_CODE, BENCH_STEP_IDS, benchAppInstallCode, benchRolePlan,
-  type BenchAppResultCode, type BenchAppsCounter, type BenchAppsPlanAnswer, type BenchRequiredAppView, type BenchStepId,
+  type BenchAppResultCode, type BenchAppsCounter, type BenchAppsPlanAnswer, type BenchPermissionGrantView, type BenchRequiredAppView, type BenchStepId,
 } from '../../../shared/src/mdm/bench';
 import {
   AGENT_ADMIN, AGENT_PACKAGE, BENCH_AUTHORITY, identityOf, isAgentAdmin, isKnownMdm, isProtectedPackage, parseAccounts, parseBenchLogLine,
@@ -532,6 +532,7 @@ export class ProvisionRun {
     if (!this.done('verify')) await this.verify();
     await this.flush();
     if (!this.done('apps')) await this.installApps();
+    await this.applyGrants();
     await this.finalize();
   }
 
@@ -555,6 +556,7 @@ export class ProvisionRun {
     this.d.onChange?.();
     await this.flush();
     if (!this.done('apps')) await this.installApps();
+    await this.applyGrants();
     await this.finalize();
   }
 
@@ -712,11 +714,21 @@ export class ProvisionRun {
       this.mark('agent_check', 'failed', 'agent_foreign_signer', { versionCode: version });
       throw new Fail('agent_foreign_signer');
     }
+    // 30/11/2026: an agent older than 1.4.0 has no bench channel, so its phase is unknown and the server took an active
+    // administrator for an agent « enrolled elsewhere » (agent_already_enrolled), even one never enrolled (pushed by
+    // MobiControl, phase NEW). Ours (its signer checked above): updated first to the served agent (`adb install -r` keeps
+    // its data and its administrator), then its real phase read by the channel; the plan decides on it.
+    let current = version;
+    if (version < BENCH_OWNER_MIN_VERSION_CODE && this.served.versionCode >= BENCH_OWNER_MIN_VERSION_CODE) {
+      this.raw.push(redact(`[agent_check] agent ${version} without bench channel: updated to ${this.served.versionCode} before the plan`));
+      await this.install();
+      current = (await this.installedVersion()) ?? version;
+    }
     let phase: string | null = null;
-    if (version >= BENCH_OWNER_MIN_VERSION_CODE) phase = (await this.benchCall('state'))?.phase ?? null;
+    if (current >= BENCH_OWNER_MIN_VERSION_CODE) phase = (await this.benchCall('state'))?.phase ?? null;
     const policy = await this.readPolicy();
-    this.agent = { versionCode: version, signerSha256: signer, adminActive: policy.agentAdminActive, phase };
-    this.mark('agent_check', 'ok', 'agent_present', { versionCode: version });
+    this.agent = { versionCode: current, signerSha256: signer, adminActive: policy.agentAdminActive, phase };
+    this.mark('agent_check', 'ok', 'agent_present', { versionCode: current });
   }
 
   // ── preflight ──────────────────────────────────────────────────────────
@@ -1459,6 +1471,42 @@ export class ProvisionRun {
     view.state = 'done';
     const failed = view.failed.length;
     this.mark('apps', failed ? 'warn' : 'ok', failed ? 'apps_partial' : 'apps_installed', { counts: { installed: view.installed, total: view.total, failed } });
+  }
+
+  /**
+   * 30/11/2026: the runtime permissions of the policies of the device (agent:grant[<package>/<permission>]), applied by
+   * ADB whatever the role: `pm grant` / `pm revoke` (granted / denied). A device the agent only administers gets them
+   * only here (its policy never carries them); an owner keeps them by its agent. Best effort: a refusal (an app absent,
+   * a permission it does not declare, not a runtime one) is noted in the raw journal and never fails the run. A server
+   * older than this answers 404: nothing to do. Never the agent itself.
+   */
+  private async applyGrants(): Promise<void> {
+    const id = this.plan?.provisioningId;
+    const fetch = this.d.api.permissionGrants;
+    if (!id || !fetch) return;
+    let list: BenchPermissionGrantView[];
+    try {
+      list = await fetch.call(this.d.api, id);
+    } catch (err) {
+      if (err instanceof BenchApiError && (err.status === 404 || ['not_enrolled', 'device_outside_target', 'target_refused'].includes(err.code))) return;
+      this.raw.push(redact(`[grants] list unavailable: ${err instanceof Error ? err.message : String(err)}`));
+      return;
+    }
+    const PERM = /^[A-Za-z][A-Za-z0-9_]*(.[A-Za-z0-9_]+)+$/;
+    const PKG_RE = /^[A-Za-z][A-Za-z0-9_]*(.[A-Za-z][A-Za-z0-9_]*)+$/;
+    let applied = 0;
+    let refused = 0;
+    for (const g of Array.isArray(list) ? list.slice(0, 64) : []) {
+      if (!g || typeof g.packageName !== 'string' || !PKG_RE.test(g.packageName) || g.packageName === PKG) continue;
+      if (typeof g.permission !== 'string' || g.permission.length > 200 || !PERM.test(g.permission)) continue;
+      if (g.state !== 'granted' && g.state !== 'denied') continue;
+      const r = await this.sh(['pm', g.state === 'granted' ? 'grant' : 'revoke', g.packageName, g.permission]);
+      const out = `${r.stdout}
+${r.stderr}`.trim();
+      if (r.code === 0 && !/Exception|Error|Unknown/i.test(out)) applied++;
+      else { refused++; this.raw.push(redact(`[grants] ${g.state} ${g.packageName} ${g.permission}: ${out.slice(0, 200) || `exit ${r.code}`}`)); }
+    }
+    if (applied || refused) this.raw.push(redact(`[grants] applied ${applied}, refused ${refused}`));
   }
 
   /** One app: its file (cache, SHA-256, signer), `adb install -r` (never -t nor -d), the code of its answer. */

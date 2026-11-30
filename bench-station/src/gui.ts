@@ -369,6 +369,7 @@ export function createBenchApp(deps: BenchAppDeps = {}): BenchApp {
     agent: () => need().agent(),
     downloadApk: (s, d) => need().downloadApk(s, d),
     requiredApps: (id) => need().requiredApps(id),
+    permissionGrants: (id) => { const a = need(); return a.permissionGrants ? a.permissionGrants(id) : Promise.resolve([]); },
     downloadPackage: (s, id, d) => need().downloadPackage(s, id, d),
     planApps: (b) => need().planApps(b),
     plan: (b) => need().plan(b),

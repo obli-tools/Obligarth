@@ -1,6 +1,6 @@
 import {
-  AGENT_APPCONFIG_KEY_PREFIX, AGENT_CUSTOM_VARIABLE_PREFIX, AGENT_WIPE_KEY, ANDROID_MODES, SITE_VARIABLE_PREFIX, APP_MANAGED_DECLARATION,
-  LEGACY_AGENT_APPCONFIG_MIN_VERSION_CODE, appArtifactKey, availability, versionNum,
+  AGENT_APPCONFIG_KEY_PREFIX, AGENT_CUSTOM_VARIABLE_PREFIX, AGENT_GRANT_KEY_PREFIX, AGENT_SCREEN_LOCK_KEY, LEGACY_AGENT_GRANT_MIN_VERSION_CODE, AGENT_WIPE_KEY, ANDROID_MODES, SITE_VARIABLE_PREFIX, APP_MANAGED_DECLARATION,
+  LEGACY_AGENT_APPCONFIG_MIN_VERSION_CODE, LEGACY_AGENT_SCREENLOCK_MIN_VERSION_CODE, appArtifactKey, availability, versionNum,
   type AgentTemplateVariable, type AssignmentTargetScope, type EffectiveSetting, type JsonValue, type PolicyVariable, type SettingAvailability, type SettingConflictEntry,
   type SettingKind, type SourceScope,
 } from '@obligarth/shared';
@@ -208,6 +208,16 @@ function availabilityOf(input: ResolutionInput, d: ResolutionDevice, c: Contribu
     // The managed configuration of apps (lot P1-QR §6 ter): agent 1.4.2 and later; an older one is never sent appConfigs.
     if (c.settingKey.startsWith(AGENT_APPCONFIG_KEY_PREFIX) && (d.agentVersionCode ?? 0) < LEGACY_AGENT_APPCONFIG_MIN_VERSION_CODE) {
       return { status: 'not_applicable', reason: 'agent_too_old', detail: '1.4.2' };
+    }
+    // The screen lock PIN (agent:screenLock): agent 1.5.3 and later; an older one is never sent screenLock.
+    if (c.settingKey === AGENT_SCREEN_LOCK_KEY && (d.agentVersionCode ?? 0) < LEGACY_AGENT_SCREENLOCK_MIN_VERSION_CODE) {
+      return { status: 'not_applicable', reason: 'agent_too_old', detail: '1.5.3' };
+    }
+    // A runtime permission grant (agent:grant[...], agent 1.4.0): the owner of the device only. A device the agent only
+    // administers gets it from the bench station (by ADB), never from its policy: the agent would hold it pending_owner.
+    if (c.settingKey.startsWith(AGENT_GRANT_KEY_PREFIX)) {
+      if ((d.agentVersionCode ?? 0) < LEGACY_AGENT_GRANT_MIN_VERSION_CODE) return { status: 'not_applicable', reason: 'agent_too_old', detail: '1.4.0' };
+      if (d.mode !== 'device_owner') return { status: 'not_applicable', reason: 'enrollment_type_unsupported', detail: 'device_owner' };
     }
     if (unresolved) return { status: 'not_applicable', reason: 'variable_unresolved', detail: unresolved };
     return { status: 'available' };

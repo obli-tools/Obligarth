@@ -1,5 +1,5 @@
 import {
-  AGENT_KIOSK_KEY, agentAppConfigKey, agentCertKey, agentDpmKey, agentFileKey, agentKnoxKey, agentRequiredAppKey, agentWifiKey, agentWifiRemoveKey,
+  AGENT_KIOSK_KEY, AGENT_SCREEN_LOCK_KEY, agentAppConfigKey, agentCertKey, agentDpmKey, agentFileKey, agentGrantKey, agentKnoxKey, agentRequiredAppKey, agentWifiKey, agentWifiRemoveKey,
   isAgentTemplateVariable,
   variablesInString,
   type AgentTemplateVariable, type JsonValue, type LegacyAgentPolicySection,
@@ -13,13 +13,15 @@ import { valueHashOf } from '../policies/contributions';
 // remove (agent:wifi.remove[<ssid>]), the kiosk as a whole (agent:kiosk), a
 // device-administrator or Knox field (agent:dpm.<f>, agent:knox.<f>), a CA
 // (agent:cert[<id>]), the managed configuration of an app (agent:appconfig:<id>,
-// lot P1-QR §6 ter, its value {package, entries}), a required app
+// lot P1-QR §6 ter, its value {package, entries}), the screen lock PIN
+// (agent:screenLock, agent 1.5.3, its value {pinTemplate}), a runtime permission grant
+// (agent:grant[<package>/<permission>], agent 1.4.0, its value {package, permission, state}), a required app
 // (agent:requiredApp[<package>], its value {packageId, mode}: server-side only,
 // resolved like the others but never compiled for the agent, see
 // legacyAgent/policyChannel.ts and requiredApps.ts). The value is kept as the version stores it: secrets as
 // references, templates as templates; its hash never derives from a secret.
 // The variables come only from the text of a file template (A5) and from the
-// templates of the entries of a managed configuration. Only a
+// templates of the entries of a managed configuration, and from the template of the screen lock PIN. Only a
 // validated section is read.
 // =============================================================================
 
@@ -66,6 +68,16 @@ export function legacyAgentContributions(section: LegacyAgentPolicySection | und
       for (const v of variablesInString(e.template, isAgentTemplateVariable).known) if (!vars.includes(v)) vars.push(v);
     }
     push(agentAppConfigKey(a.id), value as unknown as JsonValue, vars);
+  }
+  // The screen lock PIN (agent 1.5.3): its value the template as stored ({pinTemplate}), never a rendered PIN.
+  if (section.screenLock && typeof section.screenLock.pinTemplate === 'string') {
+    const tpl = section.screenLock.pinTemplate;
+    push(AGENT_SCREEN_LOCK_KEY, { pinTemplate: tpl }, variablesInString(tpl, isAgentTemplateVariable).known);
+  }
+  // A runtime permission grant (agent:grant[<package>/<permission>], agent 1.4.0): its value {package, permission, state}.
+  for (const g of section.permissionGrants ?? []) {
+    if (!g || typeof g.package !== 'string' || typeof g.permission !== 'string') continue;
+    push(agentGrantKey(g.package, g.permission), { package: g.package, permission: g.permission, state: g.state } as JsonValue);
   }
   for (const r of section.requiredApps ?? []) {
     if (r && typeof r.packageName === 'string') push(agentRequiredAppKey(r.packageName), { packageId: r.packageId, mode: r.mode } as JsonValue);

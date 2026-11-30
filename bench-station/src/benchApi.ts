@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import type { BenchAppsPlanAnswer, BenchRequiredAppView } from '../../shared/src/mdm/bench';
+import type { BenchAppsPlanAnswer, BenchPermissionGrantView, BenchRequiredAppView } from '../../shared/src/mdm/bench';
 import { ServerClock } from './clock';
 import type { ServedAgent } from './provision/apk';
 
@@ -158,6 +158,9 @@ export interface BenchApi {
   /** Lot BANC-A: the required apps the bench installs on the enrolled device of this provisioning. A server older than
    *  the lot answers 404 `not_found` (no such route). */
   requiredApps(id: string): Promise<BenchRequiredAppView[]>;
+  /** 30/11/2026: the runtime permissions of the policies of the device (agent:grant[...]), applied by ADB after the apps.
+   *  A server older answers 404 `not_found`. Optional: the fakes of the tests may leave it out. */
+  permissionGrants?(id: string): Promise<BenchPermissionGrantView[]>;
   /** Lot BANC-A: the file of one of THOSE apps (by its SHA-256), written to `dest`; refusals keep their code (404
    *  apk_unavailable, 429 rate_limited with details.retryAfter in seconds, 500 apk_mismatch). */
   downloadPackage(sha256: string, provisioningId: string, dest: string): Promise<void>;
@@ -326,5 +329,6 @@ export class HttpBenchApi implements BenchApi {
     return this.call(`/v1/provisionings/${encodeURIComponent(id)}/result`, { method: 'POST', body });
   }
   requiredApps(id: string): Promise<BenchRequiredAppView[]> { return this.call(`/v1/provisionings/${encodeURIComponent(id)}/apps`); }
+  permissionGrants(id: string): Promise<BenchPermissionGrantView[]> { return this.call(`/v1/provisionings/${encodeURIComponent(id)}/grants`); }
   planApps(body: AppsPlanRequest): Promise<BenchAppsPlanAnswer> { return this.call('/v1/provisionings/apps', { method: 'POST', body }); }
 }
