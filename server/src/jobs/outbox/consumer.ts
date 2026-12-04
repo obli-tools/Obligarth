@@ -8,7 +8,7 @@ import { raiseJobAlert } from '../alerts';
 import { safeErr } from '../errors';
 import type { JobsMode } from '../types';
 import {
-  applyEvent, clearAttempts, CONSUMER_ACTOR, EventScope, MAX_ATTEMPTS, RETRY_DELAYS_S, recordAttempt, recordDeadLetter,
+  applyEvent, clearAttempts, CONSUMER_ACTOR, EventScope, lockConflictCode, MAX_ATTEMPTS, RETRY_DELAYS_S, recordAttempt, recordDeadLetter,
   tenantIdsOfKeys, type EventCollector, type OutboxRow,
 } from './apply';
 import { outboxMetrics } from './metrics';
@@ -35,7 +35,19 @@ import { outboxMetrics } from './metrics';
 // A failure of the pass itself (connection, commit) counts nothing: at the
 // second in a row the batches drop to one event, at the third an attempt
 // (batch_failure) is recorded for the head event in its own transaction, so
-// that the rule of the 5 failures removes it. Woken by NOTIFY apple_edge_outbox
+// that the rule of the 5 failures removes it. A pass cancelled by a lock
+// conflict (victim of a deadlock 40P01, lock_timeout 55P03) is not a defect
+// of its events: it is played again at once, after 50 to 150 ms, the same
+// batch size, up to 3 times in a row, before it counts as a failure (lot FIX,
+// FIX-2; obligarth_outbox_batch_replays_total{code}). A deadlock mostly
+// arises inside a handler (an Authenticate locks its session, then updates its
+// link): applyEvent rolls back that event's savepoint and throws the 40P01 out
+// of the pass, with no attempt recorded for the event (a handler's lock_timeout
+// stays the retry of its event, 10 s later). The handlers lock
+// their rows in the order of the events, (occurred_at, seq), not in the
+// ascending id order of the routes and jobs that hold several sessions: a
+// cycle with them stays possible, and the victim, whichever it is, plays its
+// transaction again. Woken by NOTIFY apple_edge_outbox
 // on a dedicated connection (outside the pool, never recycled: apple-edge RC5),
 // polled every OUTBOX_POLL_MS besides: a notification sent during a cut is lost.
 // =============================================================================
@@ -52,6 +64,14 @@ const TIME_BUDGET_MS = 5_000;
 const SCHEMA_WAIT_MS = 30_000;
 /** Longest wait after a failed pass. */
 const MAX_FAILURE_WAIT_MS = 30_000;
+/** Passes cancelled by a lock conflict (40P01, 55P03) played again in a row before they count as failures. */
+const LOCK_REPLAYS = 3;
+/** Pause before such a replay: LOCK_REPLAY_MIN_MS plus up to LOCK_REPLAY_JITTER_MS at random. */
+const LOCK_REPLAY_MIN_MS = 50;
+const LOCK_REPLAY_JITTER_MS = 100;
+
+/** SQLSTATE of a pass cancelled by a lock conflict (defined in apply.ts: a handler's or the consumer's own statement). */
+export { lockConflictCode };
 
 /** A wait that a notification, a stop or its delay ends; a wake while no one waits ends the next wait at once. */
 class Wakeup {
@@ -191,6 +211,8 @@ export interface OutboxConsumerStatus {
   listening: boolean;
   batchSize: number;
   failuresInARow: number;
+  /** Passes cancelled by a lock conflict (40P01, 55P03) and played again in a row. */
+  lockReplaysInARow: number;
 }
 
 /** What one pass did. */
@@ -240,6 +262,8 @@ export interface OutboxConsumerOptions {
   listen?: boolean;
   /** Tests: base of the wait after a failed pass (1 000 ms: 2 s, 4 s, 8 s… 30 s at most). */
   failureWaitBaseMs?: number;
+  /** Tests: the check of the table before the passes (default outboxTableReady). */
+  tableReady?: () => Promise<boolean>;
 }
 
 export class OutboxConsumer {
@@ -249,6 +273,8 @@ export class OutboxConsumer {
   degradedSince: number | null = null;
   private stopping = false;
   private failuresInARow = 0;
+  /** Passes cancelled by a lock conflict and played again in a row (reset by a pass that succeeds). */
+  private lockReplaysInARow = 0;
   /** Failed checks of the table in a row (the database unreachable). */
   private checkFailures = 0;
   private readonly normalBatchSize: number;
@@ -270,6 +296,7 @@ export class OutboxConsumer {
     return {
       state: this.state, lastLoopAt: this.lastLoopAt, lastSuccessAt: this.lastSuccessAt, degradedSince: this.degradedSince,
       listening: this.listener?.connected ?? false, batchSize: this.batchSize, failuresInARow: this.failuresInARow,
+      lockReplaysInARow: this.lockReplaysInARow,
     };
   }
 
@@ -313,7 +340,7 @@ export class OutboxConsumer {
       this.lastLoopAt = Date.now();
       if (!tableReady) {
         try {
-          tableReady = await outboxTableReady();
+          tableReady = await (this.opts.tableReady ?? outboxTableReady)();
           this.checkFailures = 0;
         } catch (err) {
           // The database fails, not the table (the check reads the catalogs
@@ -339,11 +366,22 @@ export class OutboxConsumer {
         // Idle: one probe per poll, no transaction (file-durable L3).
         if (await this.hasDueEvents()) locked = (await this.drainOnce(this.batchSize)).locked;
         this.failuresInARow = 0;
+        this.lockReplaysInARow = 0;
         this.batchSize = this.normalBatchSize;
         this.state = 'running';
         this.degradedSince = null;
         this.lastSuccessAt = Date.now();
       } catch (err) {
+        const conflict = lockConflictCode(err);
+        if (conflict && this.lockReplaysInARow < LOCK_REPLAYS && !this.stopping) {
+          // The batch was rolled back whole: the same head, in the same order, in one transaction again.
+          this.lockReplaysInARow += 1;
+          outboxMetrics.batchReplay(conflict);
+          logger.warn({ code: conflict, replay: this.lockReplaysInARow, batchSize: this.batchSize },
+            'outbox batch cancelled by a lock conflict: played again');
+          await this.wake.wait(LOCK_REPLAY_MIN_MS + Math.floor(Math.random() * (LOCK_REPLAY_JITTER_MS + 1)));
+          continue;
+        }
         this.failuresInARow += 1;
         if (this.state !== 'degraded') this.degradedSince = Date.now();
         this.state = 'degraded';

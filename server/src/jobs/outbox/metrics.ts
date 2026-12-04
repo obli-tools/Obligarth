@@ -14,6 +14,8 @@ const MAX_TYPES = 200;
 
 const events = new Map<string, number>();
 const deadLetters = new Map<string, number>();
+/** Passes cancelled by a lock conflict and played again, by SQLSTATE (40P01, 55P03: a bounded set). */
+const batchReplays = new Map<string, number>();
 const batch = { buckets: BATCH_BUCKETS_S.map(() => 0), sum: 0, count: 0 };
 const gauges = { pending: null as number | null, retrying: null as number | null, oldestPendingSeconds: null as number | null };
 let consumerUp = 0;
@@ -30,6 +32,9 @@ export const outboxMetrics = {
   },
   deadLetter(reason: string): void {
     deadLetters.set(reason, (deadLetters.get(reason) ?? 0) + 1);
+  },
+  batchReplay(code: '40P01' | '55P03'): void {
+    batchReplays.set(code, (batchReplays.get(code) ?? 0) + 1);
   },
   batch(durationMs: number): void {
     const s = Math.max(0, durationMs) / 1000;
@@ -54,6 +59,8 @@ export const outboxMetrics = {
       }),
       /** obligarth_outbox_dead_letters_total{reason} */
       deadLetters: [...deadLetters.entries()].map(([reason, value]) => ({ reason, value })),
+      /** obligarth_outbox_batch_replays_total{code} */
+      batchReplays: [...batchReplays.entries()].map(([code, value]) => ({ code, value })),
       /** obligarth_outbox_batch_duration_seconds */
       batchDuration: { buckets: BATCH_BUCKETS_S.map((le, i) => ({ le, count: batch.buckets[i] })), sum: batch.sum, count: batch.count },
       /** obligarth_outbox_pending, obligarth_outbox_retrying, obligarth_outbox_oldest_pending_seconds */

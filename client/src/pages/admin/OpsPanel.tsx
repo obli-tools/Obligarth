@@ -42,6 +42,10 @@ const STATE_STYLE: Record<OpsPilotCheckDto['state'], string> = {
  not_applicable: 'text-text-muted',
 };
 
+const OUTBOX_READER_FALLBACK: Record<OpsStatusDto['outboxReader']['state'], string> = {
+ isolated: 'Functions only', exposed: 'Readable by the runtime role', unknown: 'Not checked',
+};
+
 const STATE_FALLBACK: Record<OpsPilotCheckDto['state'], string> = {
  ok: 'Met', warning: 'To complete or to watch', error: 'Blocking', not_applicable: 'Not applicable',
 };
@@ -110,6 +114,8 @@ export function OpsPanel() {
  const drill = status.restoreDrill;
  const appleOn = status.appleEdge.mode === 'on';
  const notApplicable = t('ops.notApplicable') || 'Not applicable';
+ // Absent from a server older than this console: not checked.
+ const outboxState: OpsStatusDto['outboxReader']['state'] = status.outboxReader?.state ?? 'unknown';
 
  return (
  <div className="space-y-6">
@@ -209,6 +215,13 @@ export function OpsPanel() {
  : (t('ops.off') || 'Off')}
  />
  <Line label={t('ops.instance.memory') || 'Memory (RSS)'} value={formatBytes(status.process.rssBytes)} />
+ {/* The runtime role able to read the outbox of apple-edge of every tenant (alert outbox.reader_membership). */}
+ <Line
+ label={t('ops.instance.outboxReader') || 'apple-edge outbox'}
+ value={<span className={clsx(outboxState === 'exposed' && 'text-status-critical')}>
+ {t(`ops.instance.outboxReaderStates.${outboxState}`) || OUTBOX_READER_FALLBACK[outboxState]}
+ </span>}
+ />
  </Card>
  <Card title={t('ops.signing.title') || 'Signed profiles (Apple)'}>
  <Line label={t('ops.signing.mode') || 'apple-edge'} value={appleOn

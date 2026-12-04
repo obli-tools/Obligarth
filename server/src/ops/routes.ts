@@ -17,6 +17,7 @@ import { commandBacklog, eventLoopDelay } from './collectors';
 import { readiness } from './ready';
 import { pilotChecks, signingIdentityOf } from './stage';
 import { opsListenerStatus } from '../modules/ops';
+import { outboxReaderStatus } from './outboxReader';
 
 // =============================================================================
 // /api/admin/ops (P0-13 T8), mounted on the tenant router (requireAuth, requireTenant): the master tenant (404
@@ -26,6 +27,7 @@ import { opsListenerStatus } from '../modules/ops';
 //                 tenant, never a tenant), process, backups of the instance (P0-13 T9: last reports, codes and counts
 //                 only), stage of the instance and prerequisites of a pilot, restore drill (P0-13 T11: the notices as
 //                 counts of tenants, ops_notice_readiness; the deadline backup_restore_drill of the instance).
+//                 The access of the runtime role to the outbox of apple-edge (lot FIX, FIX-6: ops/outboxReader.ts).
 // Read only; nothing else is served. The signing identity is imported by the command of apple-edge, never here (D12).
 // =============================================================================
 
@@ -57,7 +59,7 @@ async function restoreDrillItems(): Promise<RestoreDrillItem[]> {
 }
 
 export async function opsStatus(): Promise<OpsStatusDto> {
-  const [ready, jobsHealthy, commands, backups, notice, drillItems] = await Promise.all([
+  const [ready, jobsHealthy, commands, backups, notice, drillItems, outboxReader] = await Promise.all([
     readiness.result(true),
     jobs.health().catch(() => false),
     commandBacklog().catch((err) => {
@@ -76,6 +78,7 @@ export async function opsStatus(): Promise<OpsStatusDto> {
       logger.warn({ err: safeErr(err) }, 'ops status: deadline of the restore drill not read');
       return null;
     }),
+    outboxReaderStatus(STATUS_ACTOR),
   ]);
   const edge = edgeHealth();
   const now = new Date();
@@ -127,6 +130,7 @@ export async function opsStatus(): Promise<OpsStatusDto> {
       }),
     },
     restoreDrill,
+    outboxReader,
   };
 }
 

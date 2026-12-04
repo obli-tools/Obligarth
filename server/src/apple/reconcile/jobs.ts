@@ -6,6 +6,7 @@ import { db } from '../../db';
 import { asNone, asTenant, type DbActor } from '../../db/context';
 import { withTenantTransaction } from '../../db/tenantContext';
 import { JobError, PermanentJobError, registerJob, type JobContext, type JobHandle, type JobResult } from '../../jobs';
+import { AppError } from '../../middleware/errorHandler';
 import { logger } from '../../utils/logger';
 import { requestTenantRecompute } from '../ddm/jobs';
 import { isAppleEdgeError } from '../edge/errors';
@@ -192,16 +193,87 @@ async function restoreCheck(ctx: JobContext<Record<string, never>>): Promise<Job
   return { output: { tenants: s.tenants, fixes, openTargetsExpired: s.openTargetsExpired, ddmSetsReset: s.ddmSetsReset } };
 }
 
-/** The restore check now (the administration of the platform); null: one is queued or running already. */
-export function sendRestoreCheck(): Promise<string | null> {
-  if (!restoreJob) throw new Error('apple: the module is not registered (registerAppleModule)');
-  return restoreJob.send({}, { singletonKey: 'restore-check' });
+/**
+ * The answer to a run asked by hand (finding INT-INTC-R5): never a null id. 'new': a job was queued for it, due now;
+ * 'existing': the queue's policy absorbed the send into a job of the same key still pending (the pass of reconcile-
+ * all spread over APPLE_RECONCILE_SPREAD_S, a retry waiting its delay), which is pulled forward to now (startAfter)
+ * and, for an ask wider than the job (a full pass joining an incremental one, FIX-3 R5), given the ask's payload in
+ * the same update; 'running': a job of the same key that covers the ask is running now (the ask is that one, as it
+ * runs). A running job narrower than the ask (an incremental pass when a full one is asked) cannot take the ask, and
+ * the exclusive policy queues nothing behind it: 409 reconcileNarrowerRunning, the ask to be made again once it ends
+ * (never a 'running' that would pass an incremental pass off as the full one asked).
+ */
+export interface ManualRun {
+  jobId: string;
+  queued: 'new' | 'existing' | 'running';
+  /** When the job is due (ISO), for 'existing'; null otherwise (due now, or running). */
+  startAfter: string | null;
 }
 
-/** A reconciliation of one tenant now (full pass); null: one is queued or running already. */
-export function sendTenantReconcile(tenantId: number, full = true): Promise<string | null> {
+/** Attempts of the send before the 409: a job of the key that ends between the send and the read leaves nothing to
+ *  join, and the send is tried again once. */
+const MANUAL_SEND_ATTEMPTS = 2;
+
+/** A running job narrower than the ask: nothing was queued for the ask. */
+const narrowerRunning = (): AppError => new AppError(409,
+  'A narrower run of this job (an incremental pass) is under way; ask again once it ends', 'reconcileNarrowerRunning');
+
+/** A send of an exclusive queue under a key, joined to the job of the same key when the policy absorbs it. With
+ *  widen (the payload fields, as text, of a job that covers the ask), the pending job joined takes the ask's payload
+ *  (pg-boss update, the same one that pulls it forward), and a running job that does not cover the ask is refused
+ *  (409 reconcileNarrowerRunning) rather than joined. */
+async function sendOrJoin<P>(handle: JobHandle<P>, payload: P, key: string, tenantId?: number,
+  widen?: Record<string, string | number>): Promise<ManualRun> {
+  const filter = { singletonKey: key, ...(tenantId !== undefined ? { tenantId } : {}) };
+  /** Does the open job id cover the ask? 'gone' when it ended meanwhile. */
+  const covers = async (id: string): Promise<boolean | 'gone'> => {
+    if (!widen) return true;
+    if ((await handle.findOpen({ id, data: widen })).length > 0) return true;
+    return (await handle.findOpen({ id })).length > 0 ? false : 'gone';
+  };
+  for (let attempt = 0; attempt < MANUAL_SEND_ATTEMPTS; attempt++) {
+    const id = await handle.send(payload, { singletonKey: key, ...(tenantId !== undefined ? { tenantId } : {}) });
+    if (id) return { jobId: id, queued: 'new', startAfter: null };
+    const open = await handle.findOpen(filter);
+    const running = open.find((j) => j.state === 'active');
+    if (running) {
+      const c = await covers(running.id);
+      if (c === 'gone') continue;                        // ended meanwhile: send again
+      if (!c) throw narrowerRunning();
+      return { jobId: running.id, queued: 'running', startAfter: null };
+    }
+    const pending = open[0];
+    if (!pending) continue;                              // ended meanwhile: send again
+    await handle.promote({ id: pending.id, ...(tenantId !== undefined ? { tenantId } : {}) }, widen ? { payload } : undefined);
+    // Read again: the job may have started (or ended) between the read and the promotion, the payload then not
+    // widened (promote changes pending jobs only).
+    const now = (await handle.findOpen({ id: pending.id }))[0];
+    if (!now) continue;
+    const c = await covers(now.id);
+    if (c === 'gone') continue;
+    if (!c) {
+      if (now.state === 'active') throw narrowerRunning();
+      continue;                                          // not widened, still pending: the whole ask again
+    }
+    if (now.state === 'active') return { jobId: now.id, queued: 'running', startAfter: null };
+    return { jobId: now.id, queued: 'existing', startAfter: now.startAfter.toISOString() };
+  }
+  throw new AppError(409, 'A run of this job is already under way; try again in a moment', 'reconcileAlreadyRunning');
+}
+
+/** The restore check now (the administration of the platform, the recovery of the ops CLI): a new job, or the one
+ *  already queued (pulled forward to now) or running. */
+export function sendRestoreCheck(): Promise<ManualRun> {
+  if (!restoreJob) throw new Error('apple: the module is not registered (registerAppleModule)');
+  return sendOrJoin(restoreJob, {}, 'restore-check');
+}
+
+/** A reconciliation of one tenant now (full pass): a new job, or the tenant's pass already queued (pulled forward to
+ *  now; an incremental pass becomes full when a full one is asked, FIX-3 R5) or running. A full ask while the
+ *  tenant's incremental pass runs: 409 reconcileNarrowerRunning (nothing queued; ask again once it ends). */
+export function sendTenantReconcile(tenantId: number, full = true): Promise<ManualRun> {
   if (!tenantJob) throw new Error('apple: the module is not registered (registerAppleModule)');
-  return tenantJob.send({ tenantId, full }, { singletonKey: `t:${tenantId}`, tenantId });
+  return sendOrJoin(tenantJob, { tenantId, full }, `t:${tenantId}`, tenantId, full ? { full: 'true' } : undefined);
 }
 
 let registered = false;

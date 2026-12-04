@@ -3,6 +3,7 @@ import type { Knex } from 'knex';
 import { z } from 'zod';
 import { SocketEvents } from '@obligarth/shared';
 import { db } from '../../db';
+import { retryOnDeadlock } from '../../db/deadlock';
 import { defaultRuntime, registerJob, type JobContext, type JobHandle, type JobResult } from '../../jobs';
 import { getIO } from '../../socket';
 import { logger } from '../../utils/logger';
@@ -85,22 +86,10 @@ export function emitConfigChanged(tenantId: number, deviceIds: number[]): void {
 
 /** Rounds of a tenant's resolution that skip the device rows another transaction holds (MDM-B5c-R13). */
 const SKIP_LOCKED_ROUNDS = 4;
-/** Attempts of one slice when PostgreSQL chooses it as the victim of a deadlock (40P01). */
-const DEADLOCK_ATTEMPTS = 5;
-
-const isDeadlock = (err: unknown): boolean => (err as { code?: unknown })?.code === '40P01';
-
-/** fn again when PostgreSQL cancels it to break a deadlock (40P01), a few times, with a short growing pause. */
-export async function retryOnDeadlock<T>(fn: () => Promise<T>, attempts = DEADLOCK_ATTEMPTS): Promise<T> {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      return await fn();
-    } catch (err) {
-      if (!isDeadlock(err) || attempt >= attempts) throw err;
-      await sleep(50 * attempt + Math.floor(Math.random() * 50));
-    }
-  }
-}
+// A slice cancelled by a deadlock (40P01) is played again by retryOnDeadlock, which lives in db/deadlock.ts (lot
+// FIX, FIX-2: the expiry of the enrollment sessions uses it too); exported here again for the modules that import
+// it from the resolution.
+export { retryOnDeadlock };
 
 /**
  * Resolution of every device of the tenant, by slices (each slice locked, loaded, resolved and written in its

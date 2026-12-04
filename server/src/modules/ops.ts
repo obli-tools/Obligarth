@@ -5,7 +5,7 @@ import { db } from '../db';
 import { asNone } from '../db/context';
 import { migrationStem, shippedMigrations } from '../db/migrationFiles';
 import { registerJob, SCHEDULED_POLL_SECONDS, safeErr } from '../jobs';
-import { registerStartTask, registerStopTask } from '../lifecycle';
+import { registerBootTask, registerStartTask, registerStopTask } from '../lifecycle';
 import { vault } from '../vault';
 import { edgeHealth } from '../apple/edge/health';
 import { logger } from '../utils/logger';
@@ -17,6 +17,7 @@ import { metricsRegistry, registerMetricsCollector } from '../ops/metrics';
 import { registerReadinessCheck } from '../ops/ready';
 import { signingReady, stageFamilies, watchSigning } from '../ops/signing';
 import { registerOpsWatchCheck, runOpsWatch, watchReadiness } from '../ops/watch';
+import { bootOutboxReader, watchOutboxReader } from '../ops/outboxReader';
 
 // =============================================================================
 // OBSERVABILITY (P0-13 T8, decision D11; the S2 slice of the common phase) — its hooks into the core's registries:
@@ -37,6 +38,8 @@ import { registerOpsWatchCheck, runOpsWatch, watchReadiness } from '../ops/watch
 //     APPLE_EDGE_MODE=on, the readiness check 'signing' and the check 'signing' of ops.watch (critical alert
 //     signing.identity_missing while the profile signing identity is missing or expired); the metrics of the stage
 //     (collector 'stage'). The start-up checks of the stage are startupConfigErrors' (config.ts, ops/stage.ts).
+//   - the access of the runtime role to the outbox of apple-edge (lot FIX, FIX-6, ops/outboxReader.ts): a boot task and
+//     the check 'outbox_reader' of ops.watch raise or resolve the platform alert outbox.reader_membership; never blocking.
 // GET /health/ready is mounted by app.ts, GET /api/admin/ops/status by routes/index.ts (ops/routes.ts). index.ts calls
 // registerOpsModule() with the other modules, before anything starts.
 // =============================================================================
@@ -106,6 +109,11 @@ export function registerOpsModule(): void {
   registerOpsWatchCheck('readiness', watchReadiness);
   registerOpsWatchCheck('backups', watchBackups);
   if (watchSignature) registerOpsWatchCheck('signing', watchSigning);
+  // The runtime role able to read the outbox of apple-edge of every tenant (INT-B1-R9, lot FIX): the platform alert
+  // outbox.reader_membership, at start (after the jobs: the alert is delivered by a job) and on every run of ops.watch.
+  // A warning only: neither the start nor the readiness depends on it.
+  registerBootTask('ops.outbox-reader', () => bootOutboxReader());
+  registerOpsWatchCheck('outbox_reader', watchOutboxReader);
   registerJob({
     name: 'ops.watch',
     scope: 'platform',

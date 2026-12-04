@@ -8,6 +8,7 @@ package mdm
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"errors"
 	"io"
 	"net"
@@ -18,7 +19,6 @@ import (
 	"time"
 
 	"github.com/micromdm/nanomdm/cryptoutil"
-	httpmdm "github.com/micromdm/nanomdm/http/mdm"
 	"github.com/micromdm/plist"
 
 	"github.com/MeeJay/Obligarth/apple-edge/internal/config"
@@ -71,6 +71,7 @@ type state struct {
 	requestID string
 	stage     string // signature, verified, refused
 	certSHA   string
+	cert      *x509.Certificate // signer of the Mdm-Signature header (signatureLayer)
 	issued    *issuedInfo
 	body      []byte // buffered body, examined only once the identity is verified
 	checkin   bool   // check-in message (route or Content-Type)
@@ -91,6 +92,7 @@ type Surface struct {
 	reg      *tenant.Registry
 	cfg      *config.Config
 	logger   *obs.Logger
+	nanoLog  *obs.Logger
 	metrics  *obs.Metrics
 	verifier *Verifier
 	mdm      http.Handler
@@ -115,18 +117,19 @@ func NewSurface(cfg *config.Config, reg *tenant.Registry, g *Guard, v *Verifier,
 		scepLim:   ratelimit.New(SCEPRate, SCEPBurst, 100000),
 		failLim:   ratelimit.NewFailLimiter(cfg.FailLimitPerIP, FailWindow, FailBlock, 100000),
 	}
-	nano := logger.With("component", "nanomdm").Nano()
-	sigVerifier := httpmdm.MdmSignatureVerifierFunc(cryptoutil.VerifyMdmSignature)
-	// Signature over the raw body, identity checked against the URL
-	// tenant, device limiter, then only the examination of the body.
+	s.nanoLog = logger.With("component", "nanomdm")
+	// Signature over the buffered body, identity checked against the URL
+	// tenant, device limiter, then only the examination of the body (the
+	// layers of NanoMDM's http/mdm, without its copies of the body: see
+	// handler.go).
 	wrap := func(h http.Handler) http.Handler {
 		h = s.bodyGate(h)
 		h = s.deviceLimit(h)
-		h = httpmdm.CertVerifyMiddleware(h, v, nano)
-		return httpmdm.CertExtractMdmSignatureMiddleware(h, sigVerifier, httpmdm.SigLogWithLogger(nano))
+		h = s.certLayer(h)
+		return s.signatureLayer(h, cryptoutil.VerifyMdmSignature)
 	}
-	s.mdm = wrap(httpmdm.CheckinAndCommandHandler(g, nano))
-	s.checkin = wrap(httpmdm.CheckinHandler(g, nano))
+	s.mdm = wrap(s.serviceHandler(g, false))
+	s.checkin = wrap(s.serviceHandler(g, true))
 	return s
 }
 

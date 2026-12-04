@@ -8,6 +8,7 @@ import {
 } from '@obligarth/shared';
 import { audit } from '../../audit';
 import { db } from '../../db';
+import { retryOnDeadlock } from '../../db/deadlock';
 import { AppError } from '../../middleware/errorHandler';
 import { requireTenantCapability } from '../../middleware/rbac';
 import { realtime } from '../realtime';
@@ -153,7 +154,12 @@ export function createEnrollmentRouter(): Router {
     const id = idParam(req);
     const p = checked(req.body);
     const ended: string[] = [];
-    const version = await db.transaction((trx) => updateProfile(trx, tenantId, req.session.userId!, id, p, ended));
+    // A withdrawal ends the profile's open sessions (their links' uses): a transaction cancelled by a deadlock against
+    // a batch of the outbox (40P01, lot FIX, FIX-2) is played again whole; the sessions of a cancelled attempt never ended.
+    const version = await retryOnDeadlock(() => db.transaction((trx) => {
+      ended.length = 0;
+      return updateProfile(trx, tenantId, req.session.userId!, id, p, ended);
+    }));
     realtime.sessionChanged(tenantId, ...ended);
     await audit.append({
       tenantId, action: 'apple.enrollment_profile_saved', target: { type: 'enrollment_profile', id },
@@ -168,7 +174,11 @@ export function createEnrollmentRouter(): Router {
     const tenantId = req.tenantId!;
     const id = idParam(req);
     const ended: string[] = [];
-    const version = await db.transaction((trx) => archiveProfile(trx, tenantId, req.session.userId!, id, ended));
+    // Played again whole when cancelled by a deadlock (FIX-2), as the change of a profile.
+    const version = await retryOnDeadlock(() => db.transaction((trx) => {
+      ended.length = 0;
+      return archiveProfile(trx, tenantId, req.session.userId!, id, ended);
+    }));
     realtime.sessionChanged(tenantId, ...ended);
     await audit.append({
       tenantId, action: 'apple.enrollment_profile_saved', target: { type: 'enrollment_profile', id }, details: { archived: true, version, endedSessions: ended.length },
@@ -233,7 +243,9 @@ export function createEnrollmentRouter(): Router {
     const id = String(req.params.id ?? '');
     if (!UUID_RE.test(id)) throw new AppError(404, 'Not found', 'enrollmentTokenNotFound');
     const auditCtx = await audit.fromRequest(req, tenantId);
-    const out = await db.transaction(async (trx) => {
+    // The revocation, its sessions ended and its audit entry in one transaction, played again whole when cancelled by
+    // a deadlock (FIX-2).
+    const out = await retryOnDeadlock(() => db.transaction(async (trx) => {
       const r = await revokeToken(trx, tenantId, req.session.userId!, id.toLowerCase());
       if (r && !r.already) {
         await audit.appendInTx(trx, {
@@ -242,7 +254,7 @@ export function createEnrollmentRouter(): Router {
         }, auditCtx);
       }
       return r;
-    });
+    }));
     if (!out) throw new AppError(404, 'Not found', 'enrollmentTokenNotFound');
     realtime.sessionChanged(tenantId, ...out.endedSessions);
     res.json({ data: { id: id.toLowerCase(), revoked: true } });

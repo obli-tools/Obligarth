@@ -10,7 +10,7 @@ import type { JobContext } from '../../jobs';
 import { getIO } from '../../socket';
 import { logger } from '../../utils/logger';
 import { raiseInTx, resolveInTx } from '../../apple/alerts/service';
-import { retryOnDeadlock } from '../policies/jobs';
+import { retryOnDeadlock } from '../../db/deadlock';
 import { requestDeviceResolution } from '../policies/triggers';
 import { loadRulePrivacy, type RulePrivacy } from '../rules/facts';
 import { computeMembers, previewRule, readsPrivacy, type MembershipChange } from './smartGroupService';

@@ -266,28 +266,46 @@ func (c *lru) remove(key string) {
 	}
 }
 
-// dedup lets an event through at most once per key and interval.
+// dedup lets an event through at most once per key and interval. It holds
+// at most max keys (lot FIX, AE-B0-R3): expired keys are dropped when it is
+// full, at most once per tenth of the interval (a sweep of a full table on
+// every call would cost a scan per request under a flood); while it is
+// still full, a new key is held back like a repetition (counted by the
+// caller's metric, not emitted), so a flood of distinct identities cannot
+// grow it nor the outbox.
 type dedup struct {
-	mu       sync.Mutex
-	interval time.Duration
-	last     map[string]time.Time
+	mu        sync.Mutex
+	interval  time.Duration
+	max       int
+	nextSweep time.Time
+	last      map[string]time.Time
 }
 
+// dedupMaxKeys bounds the keys of a dedup.
+const dedupMaxKeys = 100000
+
 func newDedup(interval time.Duration) *dedup {
-	return &dedup{interval: interval, last: map[string]time.Time{}}
+	return &dedup{interval: interval, max: dedupMaxKeys, last: map[string]time.Time{}}
 }
 
 func (d *dedup) first(key string, now time.Time) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if t, ok := d.last[key]; ok && now.Sub(t) < d.interval {
+	t, ok := d.last[key]
+	if ok && now.Sub(t) < d.interval {
 		return false
 	}
-	if len(d.last) > 100000 {
-		for k, t := range d.last {
-			if now.Sub(t) >= d.interval {
-				delete(d.last, k)
+	if !ok && len(d.last) >= d.max {
+		if !now.Before(d.nextSweep) {
+			for k, t := range d.last {
+				if now.Sub(t) >= d.interval {
+					delete(d.last, k)
+				}
 			}
+			d.nextSweep = now.Add(d.interval / 10)
+		}
+		if len(d.last) >= d.max {
+			return false
 		}
 	}
 	d.last[key] = now

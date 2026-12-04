@@ -2916,6 +2916,14 @@
           "title": "Content token used elsewhere",
           "message": "The content token {{label}} is used by another MDM."
         },
+        "location_in_use": {
+          "title": "Apple Business location already connected",
+          "message": "The Apple Business location of the content token {{label}} is already connected to another organisation of this platform."
+        },
+        "location_conflict": {
+          "title": "Apple Business location claimed twice",
+          "message": "Tenant #{{tenantId}} connected a content token of the location {{locationName}}, already connected to another tenant of this instance."
+        },
         "token_invalid": {
           "title": "Content token invalid",
           "message": "The content token {{label}} is no longer valid: import a new one."
@@ -3025,6 +3033,12 @@
         "tenant_load_failed": {
           "title": "Tenant not loaded by the device service",
           "message": "apple-edge failed to load the tenant {{tenantName}}: its devices are refused."
+        }
+      },
+      "outbox": {
+        "reader_membership": {
+          "title": "Device service outbox readable by the runtime role",
+          "message": "The runtime role of the brain can read the apple-edge outbox of every tenant (member of apple_edge_outbox_reader, or a direct privilege on apple_edge.outbox). Set EDGE_OUTBOX_READER_GRANTEE=obligarth_owner for apple-edge, then run apple-edge migrate up."
         }
       },
       "edge": {
@@ -3406,6 +3420,7 @@
         "fileChosen": "File chosen",
         "imported": "Content token connected",
         "importedForeign": "Content token connected, but another MDM uses it: take it over to manage its licences here.",
+        "importedLocationInUse": "Content token connected, but its Apple Business location is already connected to another organisation of this platform: its licences are not managed here.",
         "expires": "Token expires",
         "lastSync": "Last synchronisation",
         "licences": "Licences",
@@ -3415,6 +3430,7 @@
         "notificationsOk": "Received",
         "notificationsNone": "Not received yet",
         "foreignHelp": "Another MDM uses this content token. Taking it over moves the management of the licences of this location here: that MDM can no longer install them.",
+        "locationInUse": "The Apple Business location of this content token is already connected to another organisation of this platform. Its licences stay managed there; take the token over only if this location really moves to this organisation.",
         "invalidHelp": "Apple no longer accepts this content token: download a new one from Apple Business and replace it.",
         "expiredHelp": "This content token is expired: download a new one from Apple Business and replace it.",
         "lastError": "Last error: {{code}}",
@@ -3753,6 +3769,7 @@
       "attempts_exhausted": "Every delivery attempt failed",
       "drift": "The device no longer holds the expected version: delivered again",
       "drift_absent": "Missing on the device: delivered again",
+      "handed_to_declaration": "Now delivered by the managed app declaration",
       "not_reported": "The device did not report it yet",
       "compile_identifier": "Its identifier is too long to be delivered",
       "compile_raw_profile": "The imported profile cannot be delivered",
@@ -6156,7 +6173,13 @@
       "jobs": "Background jobs",
       "vault": "Vault",
       "metrics": "Metrics listener",
-      "memory": "Memory (RSS)"
+      "memory": "Memory (RSS)",
+      "outboxReader": "apple-edge outbox",
+      "outboxReaderStates": {
+        "isolated": "Functions only",
+        "exposed": "Readable by the runtime role",
+        "unknown": "Not checked"
+      }
     },
     "signing": {
       "title": "Signed profiles (Apple)",

@@ -152,6 +152,50 @@ export interface JobHandle<P> {
   sendManyInTx(trx: Knex.Transaction, items: ReadonlyArray<{ payload: P; opts?: SendManyOptions }>): Promise<Array<string | null>>;
   /** Cancels a job not yet finished (no effect on a finished one). */
   cancel(jobId: string): Promise<void>;
+  /**
+   * Makes the pending jobs of this queue (created or retry) that match the filter due now: a deferred one is pulled
+   * forward to now (pg-boss update: its retention window kept, never a job that started meanwhile), one already due
+   * is left as it is. Answers the ids of the matching pending jobs now due (at most JOB_FILTER_LIMIT, oldest first).
+   * One bounded read of the queue's jobs, then one update per deferred job; this instance's workers are woken.
+   * With opts.payload, every matching pending job (due or deferred) also gets that payload, in the same pg-boss
+   * update (checked by the queue's schema; a payload with a tenantId needs filter.tenantId, the same tenant): an ask
+   * that widens the job already queued (a full pass joining an incremental one). A job a worker activated meanwhile
+   * keeps its payload and is not in the answer.
+   */
+  promote(filter: JobFilter, opts?: PromoteOptions<P>): Promise<string[]>;
+  /** The jobs of this queue not yet finished (created, retry, active) that match the filter: at most
+   *  JOB_FILTER_LIMIT, the active ones first, then the oldest. One bounded read. */
+  findOpen(filter: JobFilter): Promise<OpenJob[]>;
+}
+
+/**
+ * Which jobs of a queue promote() and findOpen() look at: every criterion given must match, at least one is required
+ * (never the whole queue). data compares payload fields as text (data->>'key': the number 5 matches a stored 5);
+ * tenantId is payload.tenantId, where the runtime keeps the tenant of a 'tenant' job.
+ */
+export interface JobFilter {
+  singletonKey?: string;
+  /** A job id (lower-case UUID). */
+  id?: string;
+  /** 1 to 4 payload fields. */
+  data?: Record<string, string | number>;
+  tenantId?: number;
+}
+
+/** JobHandle.promote's options. */
+export interface PromoteOptions<P> {
+  /** The payload that replaces the pending jobs' own, whole (pg-boss replaces data, it does not merge). */
+  payload?: P;
+}
+
+/** A job of a queue not yet finished (findOpen). */
+export interface OpenJob {
+  id: string;
+  state: 'created' | 'retry' | 'active';
+  /** When the job becomes due (created, retry) or became due (active). */
+  startAfter: Date;
+  /** created or retry, with startAfter still in the future. */
+  deferred: boolean;
 }
 
 /** A definition once registered: every default resolved. */

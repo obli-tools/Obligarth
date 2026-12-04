@@ -190,11 +190,15 @@ export function variableValue(name: PolicyVariable | AgentTemplateVariable, d: R
 }
 
 /** Does an app go to this device by the declaration app.managed (section 8.3, DM15)? iOS or iPadOS 17.2 and
- *  later, DDM active, no managed configuration, no takeover. */
+ *  later, DDM active, no managed configuration, no takeover, and the declaration not left out of what the device
+ *  announced (management.client-capabilities, INT-INTC-R7): a device that reported its declaration types without
+ *  app.managed gets the command InstallApplication, as a device under 17.2 does. Types not reported yet (null): the
+ *  declaration, which waits for the report (a report that changes them asks for the resolution again, ddm/status.ts). */
 export function appViaDeclaration(d: ResolutionDevice, app: NonNullable<Contribution['app']>): boolean {
   const v = versionNum(d.osVersion);
   return (d.platform === 'ios' || d.platform === 'ipados') && v !== null && v >= 17_002_000 && d.ddmEnabled
-    && !app.config && !app.takeOver;
+    && !app.config && !app.takeOver
+    && (d.declarationTypes === null || d.declarationTypes.includes(APP_MANAGED_DECLARATION));
 }
 
 function availabilityOf(input: ResolutionInput, d: ResolutionDevice, c: Contribution): SettingAvailability {

@@ -2,6 +2,7 @@ import { db } from './index';
 import { PRIVILEGED_ROLES_SQL, READER_REACHES_SQL } from './bootstrap';
 import { asNone, asTenant, contextMode, contextSigningEnabled, contextSigningKeyId, type DbActor } from './context';
 import { missingMigrations, rlsMigrationApplied } from './migrationFiles';
+import { readOutboxReaderExposure, recordOutboxReaderExposure } from './outboxReader';
 import { logger } from '../utils/logger';
 
 // =============================================================================
@@ -25,6 +26,12 @@ import { logger } from '../utils/logger';
 //   5. context self-test: asTenant(1) then obligarth.ctx_tenant() = 1 (in
 //      signed mode, proves that the database knows the server's key);
 //   6. DB_CONTEXT_MODE=audit is refused once the RLS is active.
+// And one warning that never refuses the start (there is no hardened mode that
+// would make it a finding):
+//   7. the runtime role can read the outbox of apple-edge of every tenant
+//      (member of apple_edge_outbox_reader, or a direct privilege on
+//      apple_edge.outbox: db/outboxReader.ts, INT-B1-R9); logged here, the
+//      platform alert outbox.reader_membership is the ops module's.
 
 const BOOT_ACTOR: DbActor = { type: 'anonymous', name: 'boot' };
 
@@ -70,6 +77,14 @@ export async function bootGuard(): Promise<void> {
         findings.push(`the role ${r.name} can take on ${reachable.rows.map((x) => x.rolname).join(', ')} (SET ROLE or inherited ` +
           'membership): row level security would not hold, revoke the membership');
       }
+    }
+    // 7. the outbox of apple-edge readable by the runtime role (INT-B1-R9): a warning only, never a finding (an
+    // instance between two migrations of apple-edge keeps starting); the ops module raises the platform alert.
+    try {
+      recordOutboxReaderExposure(await readOutboxReaderExposure());
+    } catch (err) {
+      logger.warn({ check: 'outbox.reader_membership', code: (err as { code?: unknown })?.code ?? null },
+        'database boot guard: the access of the runtime role to the apple-edge outbox was not checked');
     }
 
     // 2. ownership

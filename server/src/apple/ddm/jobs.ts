@@ -4,6 +4,7 @@ import { MASTER_TENANT_ID } from '@obligarth/shared';
 import { config } from '../../config';
 import { db } from '../../db';
 import type { DbActor } from '../../db/context';
+import { retryOnDeadlock } from '../../db/deadlock';
 import { forEachTenant } from '../../db/tenantContext';
 import { defaultRuntime, JobError, registerJob, sanitizeError, type JobContext, type JobHandle, type JobResult, type SendJobOptions } from '../../jobs';
 import { logger } from '../../utils/logger';
@@ -178,7 +179,9 @@ async function runDeviceSync(ctx: JobContext<DeviceJob>): Promise<JobResult> {
   const tenantId = ctx.tenantId as number;
   const deviceId = ctx.payload.deviceId;
   try {
-    const r = await ctx.withTenant((trx) => syncDevice(trx, tenantId, deviceId, `j:${ctx.name}`));
+    // Only database statements (the set, the command and its submission job, sent in the transaction; the metrics
+    // counted once it commits): a transaction cancelled by a deadlock (40P01, lot FIX, FIX-2) is played again at once.
+    const r = await retryOnDeadlock(() => ctx.withTenant((trx) => syncDevice(trx, tenantId, deviceId, `j:${ctx.name}`)));
     if (r.set?.dropped.length) await reportDropped(ctx.dbActor, tenantId, r.set.dropped);
     if (r.outcome === 'no_sender' && !noSenderWarned) {
       noSenderWarned = true;

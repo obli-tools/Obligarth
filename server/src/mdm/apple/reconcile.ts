@@ -1,5 +1,5 @@
 import type { Knex } from 'knex';
-import { POLICY_PROFILE_PREFIXES, h16, type JsonValue } from '@obligarth/shared';
+import { POLICY_PROFILE_PREFIXES, appArtifactKey, h16, type JsonValue } from '@obligarth/shared';
 import { mdmCommands } from '../../apple/commands/bus';
 import type { ResultIngestContext } from '../../apple/commands/results';
 import { isFinalTargetState, type TargetFinalContext } from '../../apple/commands/targets';
@@ -472,6 +472,21 @@ async function install(x: Run, row: ArtifactRow): Promise<void> {
   }
 }
 
+/**
+ * An app the device now gets by the declaration app.managed (its OS reached 17.2, DDM was enabled, or its reported
+ * capabilities came to include app.managed: INT-INTC-R7): the command's artifact is handed over, never removed. A
+ * RemoveApplication would uninstall the app the declaration takes over, and the hook would give back the licence
+ * the declaration uses. The row is removed without a command, the declaration delivers the app.
+ */
+async function handedToDeclaration(x: Run, row: ArtifactRow): Promise<boolean> {
+  const sibling = await x.trx('device_artifacts')
+    .where({ tenant_id: x.tenantId, device_id: x.deviceId, artifact_key: appArtifactKey(row.artifact_key.slice('app:'.length), true) })
+    .whereNotNull('desired_hash').first('artifact_key') as { artifact_key: string } | undefined;
+  if (!sibling) return false;
+  await setRow(x, row, { ...REMOVED, state_reasons: JSON.stringify(['handed_to_declaration']), last_command_id: null });
+  return true;
+}
+
 async function remove(x: Run, row: ArtifactRow, linked: LinkedCommand | null): Promise<void> {
   const app = row.channel === 'app';
   if (!app && (row.channel !== 'profile' || !isPolicyProfileKey(row.artifact_key))) {
@@ -483,11 +498,14 @@ async function remove(x: Run, row: ArtifactRow, linked: LinkedCommand | null): P
     if (linked.requestType === 'RemoveProfile' || linked.requestType === 'RemoveApplication') return;  // its removal waits for the device
     // An installation still waiting is withdrawn; one that never left the brain installed nothing.
     await mdmCommands.cancel(x.trx, x.tenantId, linked.id, [x.deviceId], x.actor, { silent: true });
+    if (app && await handedToDeclaration(x, row)) return;
     if (linked.state === 'pending' && row.delivered_hash === null) {
       await setRow(x, row, { ...REMOVED });
       if (app && appRemovedHook) await appRemovedHook(x.trx, x.tenantId, x.deviceId, row.artifact_key.slice('app:'.length));
       return;
     }
+  } else if (app && await handedToDeclaration(x, row)) {
+    return;
   } else if (!app && x.listed && !x.listed.keys.has(row.artifact_key) && x.listed.at > new Date(row.state_at).getTime()) {
     // A ProfileList later than the request of the removal no longer shows it (and no installation may still land).
     await setRow(x, row, { ...REMOVED });

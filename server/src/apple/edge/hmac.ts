@@ -19,8 +19,9 @@ const VERSION = 'v1=';
 // X-Edge-Nonce; the brain keeps X-Edge-Signature (v1) unchanged and ADDS X-Edge-Response-Signature = "v2=" +
 // base64(HMAC-SHA256(key, label LF response ts LF HTTP status LF request ts LF nonce LF hex(sha256(request body))
 // LF hex(sha256(response body)))). An apple-edge of an older version ignores the new header and keeps checking
-// v1; a newer one checks v2 when present and only falls back to v1 when it is absent (rolling update). Same
-// vector as apple-edge's TestResponseSignatureV2Vector (ddm/relay_test.go).
+// v1; a current one requires v2 by default (EDGE_DDM_RESPONSE_SIGNATURE=require-v2: an answer without it is
+// refused) and falls back to v1 only under an explicit accept-v1. Same vector as apple-edge's
+// TestResponseSignatureV2Vector (ddm/relay_test.go).
 export const HEADER_NONCE = 'X-Edge-Nonce';
 export const HEADER_RESPONSE_SIGNATURE = 'X-Edge-Response-Signature';
 const RESPONSE_V2_VERSION = 'v2=';

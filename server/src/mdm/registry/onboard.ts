@@ -1,5 +1,6 @@
 import type { JobContext } from '../../jobs';
 import type { ManagementChannel } from '../../guard/types';
+import { retryOnDeadlock } from '../../db/deadlock';
 
 // =============================================================================
 // The steps of the onboarding of a device, by management channel (docs: integration-apple-edge §8.10, modele §10.4;
@@ -43,9 +44,13 @@ export function onboardStepsOf(channel: ManagementChannel): readonly OnboardStep
   return steps.get(channel) ?? [];
 }
 
-/** Runs the steps of `channel` for the device of the job; returns how many ran. */
+/**
+ * Runs the steps of `channel` for the device of the job; returns how many ran. A step is database statements only
+ * (its own transactions and job sends; no network, no effect before a commit): a step cancelled by a deadlock (40P01,
+ * lot FIX, FIX-2) is played again alone, the steps before it kept.
+ */
 export async function runOnboardSteps(channel: ManagementChannel, ctx: OnboardStepContext): Promise<number> {
   const list = onboardStepsOf(channel);
-  for (const s of list) await s.run(ctx);
+  for (const s of list) await retryOnDeadlock(() => s.run(ctx));
   return list.length;
 }

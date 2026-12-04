@@ -550,6 +550,48 @@ VALUES ($1, $2, $3, $4) ON CONFLICT (enrollment_id) DO NOTHING`, r.enrollmentID,
 	return err
 }
 
+// Sweep drops what the scheduler no longer needs (call periodically; lot
+// FIX, AE-B0-R3): the coalescing marks older than Coalesce, then the queue
+// of a tenant that has nothing queued, pending, in flight, in back-off nor
+// to report and whose bucket is full again (a removed tenant, or one idle
+// since the last sweep). A queue
+// is created again by the next push of the tenant. It returns the number
+// of tenant queues dropped.
+func (s *Scheduler) Sweep() int {
+	s.init()
+	now := s.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	kept := s.order[:0]
+	dropped := 0
+	for _, key := range s.order {
+		tq := s.tenants[key]
+		for id, t := range tq.lastSent {
+			if now.Sub(t) >= s.Coalesce {
+				delete(tq.lastSent, id)
+			}
+		}
+		tq.bucket.refill(now)
+		// A full bucket only: a queue created again starts full, so dropping
+		// one never grants a tenant more than its burst.
+		if !tq.inflight && len(tq.queue) == 0 && len(tq.pending) == 0 && len(tq.lastSent) == 0 &&
+			tq.throttled == 0 && !now.Before(tq.backoffUntil) && tq.bucket.tokens >= tq.bucket.burst {
+			delete(s.tenants, key)
+			dropped++
+			continue
+		}
+		kept = append(kept, key)
+	}
+	clear(s.order[len(kept):])
+	s.order = kept
+	if len(s.order) == 0 {
+		s.next = 0
+	} else {
+		s.next %= len(s.order)
+	}
+	return dropped
+}
+
 // reportThrottled emits apns.throttled, aggregated per tenant and period.
 func (s *Scheduler) reportThrottled(ctx context.Context) {
 	now := s.Now()

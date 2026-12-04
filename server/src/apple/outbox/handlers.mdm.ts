@@ -6,6 +6,7 @@ import { applyTargetState, expireTargets, isFinalTargetState, type TargetState }
 import { ingestCommandResult, summarizeResult } from '../commands/results';
 import { deviceEvents } from '../devices/events';
 import { deviceJobs, sendUnenrollCleanup } from '../devices/jobs';
+import { wakeRetirementOf } from '../devices/retireWake';
 import { onAuthenticate, onTokenUpdate, onUnenrolled, type AuthenticateFacts } from '../devices/lifecycle';
 import { appleMetrics } from '../metrics';
 import { realtime } from '../realtime';
@@ -23,12 +24,15 @@ import { P, type PayloadOf } from './schemas';
 //                           apple.await-configuration; device.enrolled;
 //                           timeline; enrollment.spike
 //   mdm.checkout            onUnenrolled('checkout'); devices.unenroll-cleanup;
-//                           device.checked_out (company devices)
+//                           device.checked_out (company devices); wakes the
+//                           verified retirement of the device (after commit)
 //   mdm.command_delivered   target 'sent', delivered_at = the earliest delivery
 //   mdm.command_result      target by status (§8.2), ingestion (§7.6), hooks
 //                           of the final states, command.failed, audit of the
-//                           guarded commands
-//   mdm.command_expired     targets 'expired' (one statement)
+//                           guarded commands; a retirement's RemoveProfile
+//                           wakes its step 1 (after commit)
+//   mdm.command_expired     targets 'expired' (one statement); a retirement's
+//                           RemoveProfile wakes its step 1 (after commit)
 //   mdm.seen_batch          devices.last_checkin_at = maximum (one statement)
 //   scep.certificate_issued the session of the challenge: certificate_issued
 // Writes through ctx.trx only (the event's tenant context, set by the
@@ -51,6 +55,15 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const MAX_ERROR_CHAIN_BYTES = 8192;
 
 const deviceTarget = (deviceId: number) => ({ type: 'device', id: String(deviceId), device: deviceId });
+
+/** The request type of the RemoveProfile of a verified retirement (mdm.remove_management, guarded.ts). */
+const REMOVE_PROFILE = 'RemoveProfile';
+
+/** After the commit of the batch (never inside it): the waiting step 1 of the device's verified retirement is made due
+ *  now (finding INT-INTC-R6). Without a retirement under way: one bounded read of its queue. */
+function wakeRetirementAfterCommit(ctx: OutboxHandlerContext<unknown>, tenantId: number, deviceId: number): void {
+  ctx.afterCommit(() => wakeRetirementOf(tenantId, deviceId));
+}
 
 function ignored(ctx: OutboxHandlerContext<unknown>, why: string): void {
   appleMetrics.eventIgnored(ctx.event.type);
@@ -234,6 +247,9 @@ async function handleCheckout(ctx: Ctx<'mdm.checkout'>): Promise<void> {
   }
   if (r.outcome === 'stale') return;
   const deviceId = r.deviceId as number;
+  // The device left (now, or by the release of the same departure consumed first): a verified retirement waiting for
+  // it goes on at once (INT-INTC-R6), after the commit.
+  wakeRetirementAfterCommit(ctx, tenantId, deviceId);
   const departure = await departureOf(trx, tenantId, deviceId);
   // 'already': the release of the same departure (device.id_released, reason checkout) may have been consumed first;
   // the checkout's own effects are then written now, once per cycle (a device repeats a CheckOut whose answer it
@@ -345,7 +361,18 @@ async function handleCommandResult(ctx: Ctx<'mdm.command_result'>): Promise<void
       await raiseInTx(trx, tenantId, 'command.failed', { discriminant: commandId.toLowerCase(), params: { requestType, count: Number(n?.n ?? 1) } });
     }
   }
+  if (isFinalTargetState(to) && isRetirementRemoval(commandId, requestType, r.guardActionUuid, deviceId)) {
+    wakeRetirementAfterCommit(ctx, tenantId, deviceId);
+  }
   ctx.afterCommit(() => realtime.commandChanged(tenantId, [commandId], [deviceId]));
+}
+
+/** Is the command the RemoveProfile of a verified retirement of this device (the action's CommandUUID for the device,
+ *  as retire.ts reads it)? Pure: no query. */
+function isRetirementRemoval(commandId: string, requestType: string | null | undefined, guardActionUuid: string | null | undefined,
+  deviceId: number): boolean {
+  if (requestType !== REMOVE_PROFILE || !guardActionUuid || !UUID_RE.test(guardActionUuid)) return false;
+  return commandId.toLowerCase() === jobIdFor('mdm.command', `${guardActionUuid.toLowerCase()}:${deviceId}`).toLowerCase();
 }
 
 const targetIsFinalResult = (state: string): boolean => state === 'acknowledged' || state === 'error';
@@ -367,6 +394,14 @@ async function handleCommandExpired(ctx: Ctx<'mdm.command_expired'>): Promise<vo
   if (devices.length === 0) {
     ignored(ctx, 'no_open_target');
     return;
+  }
+  // The expiry of the RemoveProfile of a verified retirement is a final result too: its step 1 goes on at once.
+  const cmd = await trx('mdm_commands').where({ tenant_id: tenantId, id: commandId.toLowerCase() }).first('request_type', 'guard_action_uuid') as
+    { request_type: string; guard_action_uuid: string | null } | undefined;
+  if (cmd?.request_type === REMOVE_PROFILE && cmd.guard_action_uuid) {
+    for (const deviceId of devices) {
+      if (isRetirementRemoval(commandId, cmd.request_type, cmd.guard_action_uuid, deviceId)) wakeRetirementAfterCommit(ctx, tenantId, deviceId);
+    }
   }
   ctx.afterCommit(() => realtime.commandChanged(tenantId, [commandId], devices));
 }

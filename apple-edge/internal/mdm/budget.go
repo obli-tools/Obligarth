@@ -15,9 +15,12 @@ import "sync"
 // an anonymous request gets no reservation at all (review of lot C0,
 // AE-C0-R3); on the SCEP route, which is anonymous by nature, the source
 // address, within an anonymous share of the total. Decoding a command
-// result costs about fourteen times its size (measured on lot C0: 228 MiB
-// for a signed result of 16 MiB): total is sized from the memory limit of
-// the process (GOMEMLIMIT), see config.DefaultLargeBodyBudget.
+// result costs about nine times its size (measured on lot FIX: a peak of
+// 147 MiB in use on the heap for a signed result of 16 MiB, 228 MiB on lot
+// C0 before three copies of the body were removed): total is sized from the
+// memory limit of the process (GOMEMLIMIT, or 80 % of the container's limit
+// when it is not set), see config.DefaultLargeBodyBudget and
+// config.ApplyDefaultMemoryLimit.
 type largeBudget struct {
 	mu        sync.Mutex
 	total     int64

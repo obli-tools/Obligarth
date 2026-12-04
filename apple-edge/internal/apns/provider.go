@@ -175,6 +175,37 @@ func (f *Factory) NewPushProvider(cert *tls.Certificate) (push.PushProvider, err
 	return p, nil
 }
 
+// Prune forgets the topics keep refuses (a removed tenant, a push
+// certificate replaced by one of another topic; lot FIX, AE-B0-R3): their
+// last status is dropped and the idle HTTP/2 connection of their provider
+// is closed, so neither stays for the life of the process. NanoMDM's push
+// service may still hold the provider: a later push for the topic dials
+// again and records it again. The connections of the topics kept stay
+// open, as Apple advises. It returns the number of topics forgotten.
+func (f *Factory) Prune(keep func(topic string) bool) int {
+	f.mu.Lock()
+	var closing []*Provider
+	forgotten := map[string]struct{}{}
+	for topic, p := range f.providers {
+		if !keep(topic) {
+			delete(f.providers, topic)
+			closing = append(closing, p)
+			forgotten[topic] = struct{}{}
+		}
+	}
+	for topic := range f.last {
+		if !keep(topic) {
+			delete(f.last, topic)
+			forgotten[topic] = struct{}{}
+		}
+	}
+	f.mu.Unlock()
+	for _, p := range closing {
+		p.transport.CloseIdleConnections()
+	}
+	return len(forgotten)
+}
+
 // Close closes the idle connections of every provider (shutdown).
 func (f *Factory) Close() {
 	f.mu.Lock()

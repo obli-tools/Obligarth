@@ -62,5 +62,5 @@ export { JobError, PermanentJobError, sanitizeError, safeErr } from './errors';
 export { JobsStartError };
 export type { JobsStartOptions };
 export type {
-  JobContext, JobDefinition, JobHandle, JobPolicy, JobResult, JobRetry, JobSchedule, JobScope, JobsMode, SendJobOptions,
+  JobContext, JobDefinition, JobFilter, JobHandle, JobPolicy, JobResult, JobRetry, JobSchedule, JobScope, JobsMode, OpenJob, PromoteOptions, SendJobOptions,
 } from './types';

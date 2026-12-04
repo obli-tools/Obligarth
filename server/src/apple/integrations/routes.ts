@@ -440,7 +440,7 @@ export function createAppleIntegrationsRouter(): Router {
     if (!(await integrationsAllowed(req, res, `Remove the Apps and Books content token ${before.label}`))) return;
     await audit.withIntent({
       tenantId, action: 'integration.vpp_token_removed', target: { type: 'vpp_token', id }, details: { label: before.label },
-    }, await audit.fromRequest(req, tenantId), () => removeVppToken(tenantId, id));
+    }, await audit.fromRequest(req, tenantId), () => removeVppToken(tenantId, id, userActor(req.session.userId!)));
     res.json({ data: { id, removed: true } });
   }));
 

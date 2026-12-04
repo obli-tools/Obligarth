@@ -18,7 +18,8 @@ const maxSafeInteger = 1 << 53
 
 // PlistToJSON converts a device plist into a JSON-friendly value:
 // integers beyond 2^53 become decimal strings, dates RFC 3339 UTC strings
-// and data standard base64 strings.
+// and data standard base64 strings. The decoded tree is converted in place
+// (lot FIX, AE-B0-R3): a large command result never holds two trees.
 func PlistToJSON(raw []byte) (map[string]any, error) {
 	var v map[string]interface{}
 	if err := plist.Unmarshal(raw, &v); err != nil {
@@ -31,20 +32,21 @@ func PlistToJSON(raw []byte) (map[string]any, error) {
 	return out, nil
 }
 
+// convert rewrites the containers of a decoded tree in place and returns
+// the converted value. It is idempotent, so a container reached twice (the
+// decoder never shares one) would still come out the same.
 func convert(v interface{}) any {
 	switch x := v.(type) {
 	case map[string]interface{}:
-		m := make(map[string]any, len(x))
 		for k, e := range x {
-			m[k] = convert(e)
+			x[k] = convert(e)
 		}
-		return m
+		return x
 	case []interface{}:
-		a := make([]any, len(x))
 		for i, e := range x {
-			a[i] = convert(e)
+			x[i] = convert(e)
 		}
-		return a
+		return x
 	case uint64:
 		if x <= maxSafeInteger {
 			return x

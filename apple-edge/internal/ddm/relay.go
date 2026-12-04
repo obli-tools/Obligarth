@@ -7,18 +7,17 @@
 //
 // Signature v2 of the response (review F100): v1 signs the response alone, so
 // a signed response captured on the internal network could be replayed within
-// its window as the answer to any other request. Every request now carries a
-// random nonce (X-Edge-Nonce); a brain that knows v2 adds
-// X-Edge-Response-Signature, an HMAC that binds the response (timestamp,
-// HTTP status, body) to its request (timestamp, nonce, body). When that header
-// is present it is the only one that counts: a wrong v2 is refused, never
-// rescued by v1. When it is absent (a brain of an older version, during a
-// rolling update), the v1 signature is accepted, with a warning and the
-// counter apple_edge_ddm_relay_v1_fallback_total, unless
-// EDGE_DDM_RESPONSE_SIGNATURE=require-v2.
-//
-// TODO(F100): once every brain in production signs v2 (the counter stays at
-// zero), make require-v2 the default, then remove the v1 fallback.
+// its window as the answer to any other request. Every request carries a
+// random nonce (X-Edge-Nonce) and the brain adds X-Edge-Response-Signature, an
+// HMAC that binds the response (timestamp, HTTP status, body) to its request
+// (timestamp, nonce, body). v2 is required by default
+// (EDGE_DDM_RESPONSE_SIGNATURE=require-v2, also when the policy is empty): a
+// response without it is refused like a bad signature (502 to the device). A
+// wrong v2 is refused under every policy, never rescued by v1. Only an
+// explicit accept-v1 (a staggered deployment against a brain of an older
+// version, to remove) still accepts a response signed in v1 alone, with a
+// warning and the counter apple_edge_ddm_relay_v1_fallback_total, which must
+// stay at zero.
 package ddm
 
 import (
@@ -136,9 +135,10 @@ func Verify(key []byte, ts, sig string, body []byte, now time.Time) bool {
 // Response signature policies (EDGE_DDM_RESPONSE_SIGNATURE).
 const (
 	// ResponseSigAcceptV1 verifies v2 when the brain sends it and falls back
-	// to v1 when it does not (default: a rolling update keeps working).
+	// to v1 when it does not: an explicit escape hatch only (staggered
+	// deployment), to remove.
 	ResponseSigAcceptV1 = "accept-v1"
-	// ResponseSigRequireV2 refuses a response without a v2 signature.
+	// ResponseSigRequireV2 refuses a response without a v2 signature (default).
 	ResponseSigRequireV2 = "require-v2"
 )
 
@@ -214,8 +214,8 @@ type Relay struct {
 	Now     func() time.Time
 	// StatusLimiter bounds the status reports per device (nil: no bound).
 	StatusLimiter *ratelimit.Limiter
-	// ResponseSignature is ResponseSigAcceptV1 (empty: the same) or
-	// ResponseSigRequireV2.
+	// ResponseSignature is ResponseSigRequireV2 (empty: the same) or, by an
+	// explicit choice only, ResponseSigAcceptV1.
 	ResponseSignature string
 	// V1Fallback counts the responses accepted on their v1 signature alone,
 	// by tenant (nil: not counted).
@@ -233,7 +233,9 @@ func (r *Relay) verifyResponse(tenant string, resp *http.Response, reqTs, nonce 
 		// Present: the only signature that counts, never rescued by v1.
 		return VerifyResponseV2(r.Key, ts, v2, resp.StatusCode, reqTs, nonce, reqBody, payload, now)
 	}
-	if r.ResponseSignature == ResponseSigRequireV2 {
+	if r.ResponseSignature != ResponseSigAcceptV1 {
+		// require-v2, the default (also when empty): no v1 fallback, refused
+		// like a bad signature.
 		return false
 	}
 	if !Verify(r.Key, ts, resp.Header.Get(HeaderSignature), payload, now) {
@@ -244,8 +246,8 @@ func (r *Relay) verifyResponse(tenant string, resp *http.Response, reqTs, nonce 
 	}
 	// One warning a minute at most: every check-in falls back until the brain is updated.
 	if last := r.fallbackLoggedAt.Load(); now.Unix()-last >= 60 && r.fallbackLoggedAt.CompareAndSwap(last, now.Unix()) {
-		r.Logger.Info("msg", "DDM relay: response accepted on its v1 signature only (brain without the v2 response signature, update it)",
-			"component", "ddm", "severity", "warning", "tenant", tenant)
+		r.Logger.Warn("msg", "DDM relay: response accepted on its v1 signature only (brain without the v2 response signature, update it)",
+			"component", "ddm", "tenant", tenant)
 	}
 	return true
 }

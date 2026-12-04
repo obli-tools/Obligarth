@@ -5,6 +5,7 @@ import { privacyRulesFor, type PrivacyRules } from '../devices/privacy';
 import { BASELINE_AFTER_SECONDS, baselineCapabilities } from './baseline';
 import { EMPTY_DECLARATIONS_TOKEN } from './canonical';
 import { parseClientCapabilities, type DdmClientCapabilities, type DeclarationFamily } from './capabilities';
+import { afterCommit } from '../../db/afterCommit';
 import { ddmMetrics } from './metrics';
 import { buildSet, type DeclarationSpec, type DroppedDeclaration, type SetDeclaration } from './validate';
 
@@ -203,7 +204,7 @@ export async function computeSet(trx: Knex.Transaction, tenantId: number, device
     dropped = built.dropped;
     declarationsToken = built.declarationsToken;
     if (baseline) {
-      ddmMetrics.baselineUsed();
+      afterCommit(trx, () => ddmMetrics.baselineUsed());
       logger.warn({ tenantId, deviceId }, 'DDM: no client capabilities reported, reference capabilities of the OS used');
     }
   }
@@ -242,6 +243,7 @@ export async function computeSet(trx: Knex.Transaction, tenantId: number, device
       tenant_id: tenantId, device_id: deviceId, declarations_token: declarationsToken, items: JSON.stringify(items), computed_at: computedAt,
     });
   }
-  ddmMetrics.setComputed();
+  // Counted once the transaction commits (a computation rolled back, or played again after a deadlock, is not).
+  afterCommit(trx, () => ddmMetrics.setComputed());
   return { deviceId, declarationsToken, computedAt, items, changed: true, dropped, usedBaseline: baseline, awaitingCapabilities: capabilities === null };
 }

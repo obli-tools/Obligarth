@@ -14,7 +14,7 @@ import { DEAD_LETTER_QUEUE, JobRegistry, QUEUE_NAME_RE, SINGLETON_KEY_RE } from 
 import { jobMetrics, type JobsMetricsSnapshot } from './metrics';
 import { jobStatus } from './status';
 import { runJobs } from './wrapper';
-import type { JobDefinition, JobHandle, JobsMode, RegisteredJob, SendJobOptions, SendManyOptions } from './types';
+import type { JobDefinition, JobFilter, JobHandle, JobsMode, OpenJob, PromoteOptions, RegisteredJob, SendJobOptions, SendManyOptions } from './types';
 
 // =============================================================================
 // Runtime of the jobs: the pg-boss instance and its life (start, workers,
@@ -64,6 +64,11 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const OLDEST_READY_CACHE_MS = 30_000;
 /** Jobs written by one statement of a grouped send (sendManyInTx). */
 const SEND_MANY_BATCH = 1000;
+/** Jobs a promote() or a findOpen() looks at, at most (JobFilter: one device, one key, one tenant). */
+export const JOB_FILTER_LIMIT = 10;
+/** Payload fields a JobFilter compares, at most, and their names. */
+const MAX_FILTER_FIELDS = 4;
+const FILTER_FIELD_RE = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 
 type QueueOptionsWanted = {
   policy: string;
@@ -142,6 +147,8 @@ export class JobsRuntime {
       sendInTx: (trx, payload, opts) => this.sendJob(job, payload, opts ?? {}, trx),
       sendManyInTx: (trx, items) => this.sendJobs(job, items, trx),
       cancel: async (jobId) => { await this.bossOrThrow().cancel(job.name, jobId); },
+      promote: (filter, opts) => this.promoteJobs(job, filter, opts ?? {}),
+      findOpen: (filter) => this.openJobs(job, filter, false),
     };
   }
 
@@ -431,6 +438,95 @@ export class JobsRuntime {
       const inserted = new Set(await boss.insert(def.name, slice, { db: database, returnId: true }) ?? []);
       for (const job of slice) out.push(inserted.has(job.id) ? job.id : null);
     }
+    return out;
+  }
+
+  // ── Pending jobs ───────────────────────────────────────────────────────────
+
+  /**
+   * The jobs of `def`'s queue not yet finished that match the filter (JobHandle.findOpen), or only the pending ones
+   * (created, retry). A bounded read of pgboss.job (name, state, singleton_key, data), in the jobs' own connection
+   * like the admin API's reads; the filter's values travel as parameters.
+   */
+  async openJobs(def: RegisteredJob, filter: JobFilter, pendingOnly: boolean): Promise<OpenJob[]> {
+    const boss = this.bossOrThrow();
+    const bad = (message: string): never => { throw new JobError('invalid_job_filter', `${def.name}: ${message}`, false); };
+    if (!filter || typeof filter !== 'object') bad('a filter is required');
+    const values: unknown[] = [def.name];
+    const where: string[] = ['name = $1', pendingOnly ? "state IN ('created', 'retry')" : "state IN ('created', 'retry', 'active')"];
+    const param = (v: unknown): string => { values.push(v); return `$${values.length}`; };
+    let criteria = 0;
+    if (filter.id !== undefined) {
+      if (typeof filter.id !== 'string' || !UUID_RE.test(filter.id)) bad('id must be a lower-case UUID');
+      where.push(`id = ${param(filter.id)}::uuid`);
+      criteria++;
+    }
+    if (filter.singletonKey !== undefined) {
+      if (typeof filter.singletonKey !== 'string' || !SINGLETON_KEY_RE.test(filter.singletonKey)) bad('invalid singletonKey');
+      where.push(`singleton_key = ${param(filter.singletonKey)}`);
+      criteria++;
+    }
+    if (filter.tenantId !== undefined) {
+      if (!Number.isSafeInteger(filter.tenantId) || filter.tenantId <= 0) bad('tenantId must be a positive integer');
+      where.push(`data->>'tenantId' = ${param(String(filter.tenantId))}`);
+      criteria++;
+    }
+    if (filter.data !== undefined) {
+      const entries = Object.entries(filter.data ?? {});
+      if (entries.length === 0 || entries.length > MAX_FILTER_FIELDS) bad(`data: 1 to ${MAX_FILTER_FIELDS} fields`);
+      for (const [k, v] of entries) {
+        if (!FILTER_FIELD_RE.test(k)) bad('invalid data field name');
+        const text = typeof v === 'number' && Number.isFinite(v) ? String(v) : typeof v === 'string' && v.length <= 200 ? v : bad('data values: strings or finite numbers');
+        where.push(`data->>${param(k)} = ${param(text)}`);
+      }
+      criteria++;
+    }
+    if (criteria === 0) bad('a filter needs at least one criterion');
+    const { rows } = await boss.getDb().executeSql(
+      `SELECT id::text AS id, state::text AS state, start_after, (state <> 'active' AND start_after > now()) AS deferred
+         FROM pgboss.job
+        WHERE ${where.join(' AND ')}
+        ORDER BY (state = 'active') DESC, created_on, id
+        LIMIT ${JOB_FILTER_LIMIT}`,
+      values,
+    );
+    return (rows as Array<{ id: string; state: OpenJob['state']; start_after: Date | string; deferred: boolean }>).map((r) => ({
+      id: r.id, state: r.state, startAfter: new Date(r.start_after), deferred: r.deferred === true,
+    }));
+  }
+
+  /** JobHandle.promote: the matching pending jobs made due now (see types.ts). */
+  async promoteJobs(def: RegisteredJob, filter: JobFilter, opts: PromoteOptions<unknown> = {}): Promise<string[]> {
+    const boss = this.bossOrThrow();
+    let data: Record<string, unknown> | undefined;
+    if (opts.payload !== undefined) {
+      // Same controls as a send: the queue's schema, the size, and never a job moved to another tenant (the filter
+      // names the tenant the new payload carries).
+      const parsed = def.payload.safeParse(opts.payload);
+      if (!parsed.success) throw new JobError('invalid_payload', `payload of ${def.name} refused by its schema`, false);
+      data = parsed.data as Record<string, unknown>;
+      if (Buffer.byteLength(JSON.stringify(data), 'utf8') > MAX_PAYLOAD_BYTES) {
+        throw new JobError('payload_too_large', `payload of ${def.name} over ${MAX_PAYLOAD_BYTES} bytes`, false);
+      }
+      if (data.tenantId !== undefined && data.tenantId !== filter.tenantId) {
+        throw new JobError('invalid_job_filter', `${def.name}: a payload with a tenantId needs filter.tenantId, the same`, false);
+      }
+    }
+    const pending = await this.openJobs(def, filter, true);
+    const out: string[] = [];
+    for (const job of pending) {
+      if (!job.deferred && data === undefined) {
+        out.push(job.id);
+        continue;
+      }
+      // pg-boss's own in-place edit: start_after to its clock's now, keep_until slid by the same amount (a job pulled
+      // forward never looks expired to the deletion sweep), the payload replaced when one is given, the state
+      // re-checked on the locked row (a job a worker activated meanwhile is left alone), and a NOTIFY on a
+      // notify-enabled queue.
+      const r = await boss.update(def.name, data, { id: job.id, ...(job.deferred ? { startAfter: 0 } : {}) });
+      if (r.jobs.length > 0) out.push(job.id);
+    }
+    if (out.length > 0) this.wake(def.name);
     return out;
   }
 

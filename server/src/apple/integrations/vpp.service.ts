@@ -3,12 +3,13 @@ import type { Knex } from 'knex';
 import type { VppAssetView, VppOperationKind, VppOperationListItem, VppOperationState, VppTokenState, VppTokenView } from '@obligarth/shared';
 import { config } from '../../config';
 import { db } from '../../db';
-import type { DbActor } from '../../db/context';
+import { currentActor, type DbActor } from '../../db/context';
 import { AppError } from '../../middleware/errorHandler';
 import { logger } from '../../utils/logger';
 import { vault } from '../../vault';
 import { hasAssignments, syncedPlatformsOutcome } from '../../mdm/apps/appCatalogService';
-import { raiseCountedInTx, raiseInTx, resolveInTx } from '../alerts/service';
+import { audit } from '../../audit';
+import { raiseCountedInTx, raiseInTx, raiseMasterInTx, resolveInTx, resolveMasterInTx } from '../alerts/service';
 import { realtime } from '../realtime';
 import { recordDeadline, retireDeadline } from './deadlines';
 import { instanceId } from './push';
@@ -283,26 +284,118 @@ export async function claimLocation(q: Knex | Knex.Transaction, tokenId: string,
   return res.rows[0]?.ok === true;
 }
 
-/** The token is another MDM's, or its location another tenant's of this instance: 'foreign_mdm', alert. */
-async function markForeign(tenantId: number, id: string, label: string, location?: { name: string | null; uid: string | null }): Promise<void> {
-  let moved = 0;
-  await db.transaction(async (trx) => {
-    moved = await trx('tenant_apple_vpp_tokens').where({ tenant_id: tenantId, id }).whereNot('state', 'removed').update({
-      state: 'foreign_mdm', state_at: new Date(), ...(location ? { location_name: location.name, location_uid: location.uid } : {}), updated_at: new Date(),
+/** Rolls back the probe of locationHeldElsewhere. */
+const PROBE_ROLLBACK = Symbol('vpp-location-probe');
+
+/**
+ * Read only: does another tenant of this instance hold the location (FIX-5)? The claim function in a transaction
+ * that is always rolled back: a location free (or this tenant's) is not claimed by the probe, nothing is written.
+ * Never which tenant. An unknown location (no uId) is held by no one.
+ */
+export async function locationHeldElsewhere(tokenId: string, uid: string | null | undefined): Promise<boolean> {
+  if (!uid) return false;
+  let held = false;
+  try {
+    await db.transaction(async (trx) => {
+      held = !(await claimLocation(trx, tokenId, uid, false));
+      throw PROBE_ROLLBACK;
     });
-    await raiseInTx(trx, tenantId, 'vpp.foreign_mdm', { discriminant: id, params: { label }, navigateTo: '/integrations' });
-  });
-  if (moved) realtime.integrationChanged(tenantId, 'vpp');
+  } catch (err) {
+    if (err !== PROBE_ROLLBACK) throw err;
+  }
+  return held;
 }
 
-type ConfigureOutcome = 'configured' | 'foreign';
+/**
+ * Why an mdmInfo that is not ours is foreign (FIX-5): this instance's id with another tenant's metadata, and the
+ * location held by another tenant of this instance (read only) → 'location_in_use', the same alerts and audit entry
+ * as the claim refused; anything else (another MDM, or the metadata of a tenant that no longer holds the location)
+ * → 'other_mdm', as before (a takeover only, under its guard).
+ */
+async function foreignReasonOf(c: { mdmInfo: { id: string | null; metadata?: string | null } | null }, ours: string,
+  tokenId: string, uid: string | null | undefined): Promise<ForeignReason> {
+  if (c.mdmInfo?.id !== ours || !c.mdmInfo.metadata) return 'other_mdm';
+  return (await locationHeldElsewhere(tokenId, uid)) ? LOCATION_IN_USE : 'other_mdm';
+}
+
+/** last_error_code of a token whose location of Apple Business another tenant of this instance holds (INT-INTC-R9). */
+export const LOCATION_IN_USE = 'location_in_use';
+
+/** Why a token is 'foreign_mdm': another MDM's mdmInfo, or its location claimed by another tenant of this instance. */
+export type ForeignReason = 'other_mdm' | 'location_in_use';
+
+interface ForeignMark {
+  reason: ForeignReason;
+  /** The location Apple reported (written in the row when given). */
+  location?: { name: string | null; uid: string | null };
+  /** Who the conflict's audit entry names, and the context of the platform alert's write. */
+  actor: DbActor;
+  /** Where the conflict was found (audit detail). */
+  stage: 'import' | 'sync' | 'configure';
+}
+
+/**
+ * The token is another MDM's, or its location another tenant's of this instance: 'foreign_mdm'.
+ *   other_mdm         the tenant alert vpp.foreign_mdm (as before);
+ *   location_in_use   last_error_code 'location_in_use', the tenant alert vpp.location_in_use (never naming the other
+ *                     tenant: the claim function does not say which one), the platform alert vpp.location_conflict
+ *                     (the requesting tenant and the location's name) and the audit entry apple.vpp_location_conflict,
+ *                     at the first transition only (a token already marked so is left as it is).
+ * Nothing is ever written at Apple here. Returns whether the row moved.
+ */
+async function markForeign(tenantId: number, id: string, label: string, mark: ForeignMark): Promise<boolean> {
+  const { location, reason } = mark;
+  const auditCtx = reason === LOCATION_IN_USE ? await audit.fromDbActor(mark.actor, tenantId) : null;
+  let moved = 0;
+  await db.transaction(async (trx) => {
+    let qb = trx('tenant_apple_vpp_tokens').where({ tenant_id: tenantId, id }).whereNot('state', 'removed');
+    if (reason === LOCATION_IN_USE) {
+      // The first transition only: a token already refused for its location is not marked (nor audited) again.
+      qb = qb.where((w) => w.whereNot('state', 'foreign_mdm').orWhereNull('last_error_code').orWhereNot('last_error_code', LOCATION_IN_USE));
+    }
+    const rows = await qb.update({
+      state: 'foreign_mdm', state_at: new Date(), ...(location ? { location_name: location.name, location_uid: location.uid } : {}),
+      ...(reason === LOCATION_IN_USE ? { last_error_code: LOCATION_IN_USE } : {}), updated_at: new Date(),
+    }, ['location_name']) as Array<{ location_name: string | null }>;
+    moved = rows.length;
+    if (reason === 'other_mdm') {
+      await raiseInTx(trx, tenantId, 'vpp.foreign_mdm', { discriminant: id, params: { label }, navigateTo: '/integrations' });
+      return;
+    }
+    if (!moved) return;
+    const locationName = rows[0].location_name ?? '';
+    await raiseInTx(trx, tenantId, 'vpp.location_in_use', { discriminant: id, params: { label }, navigateTo: '/integrations' });
+    // Nothing of the tenant that holds the location: the claim function never says which one.
+    await audit.appendInTx(trx, {
+      tenantId, action: 'apple.vpp_location_conflict', target: { type: 'vpp_token', id },
+      details: { tokenId: id, locationName: locationName || null, stage: mark.stage },
+    }, auditCtx!, { onFailure: 'spool' });
+    // The platform administers every tenant: the requesting tenant and the location, filed in the master tenant (G-6).
+    await raiseMasterInTx(trx, 'vpp.location_conflict', {
+      discriminant: id, params: { tenantId, locationName: locationName || '-' }, navigateTo: '/integrations',
+    }, mark.actor, tenantId);
+  });
+  if (moved) realtime.integrationChanged(tenantId, 'vpp');
+  return moved > 0;
+}
+
+/** The alerts of a location conflict, ended (the token active again, taken over or removed). */
+async function resolveLocationConflictInTx(trx: Knex.Transaction, tenantId: number, id: string, actor: DbActor): Promise<void> {
+  await resolveInTx(trx, tenantId, 'vpp.location_in_use', id);
+  await resolveMasterInTx(trx, 'vpp.location_conflict', id, actor, tenantId);
+}
+
+type ConfigureOutcome = 'configured' | 'foreign' | 'location_in_use';
 
 /**
  * client/config of a token: mdmInfo absent or ours (or `takeover`) → mdmInfo, notification types, URL and a secret
- * written at Apple, then the secret's hash, the location and the expiry in the row; another MDM's → 'foreign_mdm'.
- * `secret`: the one drawn at the import (its hash is in the row already); otherwise a new one is drawn.
+ * written at Apple, then the secret's hash, the location and the expiry in the row; another MDM's → 'foreign_mdm'
+ * ('foreign'); its location held by another tenant of this instance → 'foreign_mdm' too, with its own reason
+ * ('location_in_use': markForeign). `secret`: the one drawn at the import (its hash is in the row already); otherwise a
+ * new one is drawn. `stage`: where the call comes from (the conflict's audit detail).
  */
-async function configureClient(tenantId: number, id: string, o: { takeover?: boolean; secret?: string; actor: DbActor }): Promise<ConfigureOutcome> {
+async function configureClient(tenantId: number, id: string,
+  o: { takeover?: boolean; secret?: string; actor: DbActor; stage?: ForeignMark['stage'] }): Promise<ConfigureOutcome> {
   const r = await tokenRow(db, tenantId, id);
   const calls = await callsOf(r);
   const current = await calls.getClientConfig();
@@ -311,9 +404,17 @@ async function configureClient(tenantId: number, id: string, o: { takeover?: boo
   // echoes the metadata or not: INT-INTC-R9): a takeover only, under its guard. The claim comes before anything is
   // written at Apple.
   const location = { name: current.locationName ?? r.location_name, uid: current.uId ?? r.location_uid };
-  if ((!o.takeover && !mdmInfoIsOurs(current, r.mdm_info_id, t?.uuid ?? null)) || !(await claimLocation(db, id, location.uid, o.takeover === true))) {
-    await markForeign(tenantId, id, r.label, location);
-    return 'foreign';
+  // Two reasons, told apart (INT-INTC-R9): another MDM's mdmInfo first (the claim is not taken for it), then the claim.
+  const stage = o.stage ?? 'configure';
+  if (!o.takeover && !mdmInfoIsOurs(current, r.mdm_info_id, t?.uuid ?? null)) {
+    // This instance's mdmInfo with another tenant's metadata: the location's claim says whether it is in use (FIX-5).
+    const reason = await foreignReasonOf(current, r.mdm_info_id, id, location.uid);
+    await markForeign(tenantId, id, r.label, { reason, location, actor: o.actor, stage });
+    return reason === LOCATION_IN_USE ? 'location_in_use' : 'foreign';
+  }
+  if (!(await claimLocation(db, id, location.uid, o.takeover === true))) {
+    await markForeign(tenantId, id, r.label, { reason: LOCATION_IN_USE, location, actor: o.actor, stage });
+    return 'location_in_use';
   }
   const key = (await db('tenants').where({ id: tenantId }).first('mdm_key') as { mdm_key: string | null } | undefined)?.mdm_key;
   if (!key) throw new AppError(409, 'The tenant is not provisioned at the device service yet', 'tenantNotProvisioned');
@@ -334,6 +435,7 @@ async function configureClient(tenantId: number, id: string, o: { takeover?: boo
     });
     if (expiry) await recordDeadline(trx, tenantId, { kind: 'vpp_token', subjectRef: id, label: row.label, notAfter: expiry, source: 'brain' });
     for (const k of ['vpp.foreign_mdm', 'vpp.token_invalid'] as const) await resolveInTx(trx, tenantId, k, id);
+    await resolveLocationConflictInTx(trx, tenantId, id, o.actor);
   });
   realtime.integrationChanged(tenantId, 'vpp');
   return 'configured';
@@ -371,7 +473,9 @@ function rethrowVpp(err: unknown): never {
 
 // ── Import, takeover, replacement, removal ─────────────────────────────────────
 
-export interface ImportOutcome { view: VppTokenView; outcome: 'active' | 'foreign_mdm' | 'pending' }
+/** 'location_in_use': the location of Apple Business is another tenant's of this instance; the token is kept,
+ *  'foreign_mdm', and may still be taken over under its guard (decision of 19/10/2026). */
+export interface ImportOutcome { view: VppTokenView; outcome: 'active' | 'foreign_mdm' | 'location_in_use' | 'pending' }
 
 /** « Importer un jeton de contenu » (§11.3, steps 1 to 4). */
 export async function importVppToken(tenantId: number, userId: number, input: { label: string; appleAccountHint?: string | null }, file: VppTokenFile,
@@ -400,7 +504,8 @@ export async function importVppToken(tenantId: number, userId: number, input: { 
   }
   let outcome: ImportOutcome['outcome'] = 'pending';
   try {
-    outcome = (await configureClient(tenantId, id, { secret: s.secret, actor })) === 'foreign' ? 'foreign_mdm' : 'active';
+    const configured = await configureClient(tenantId, id, { secret: s.secret, actor, stage: 'import' });
+    outcome = configured === 'foreign' ? 'foreign_mdm' : configured === 'location_in_use' ? 'location_in_use' : 'active';
   } catch (err) {
     if (isVppApiError(err) && err.kind === 'token_rejected') {
       // Never usable: nothing is kept of it.
@@ -416,7 +521,7 @@ export async function importVppToken(tenantId: number, userId: number, input: { 
       consecutive_errors: 1, last_error_code: CONFIG_PENDING, updated_at: new Date(),
     });
   }
-  if (outcome !== 'foreign_mdm') await send().syncToken(null, tenantId, id, true);
+  if (outcome !== 'foreign_mdm' && outcome !== 'location_in_use') await send().syncToken(null, tenantId, id, true);
   realtime.integrationChanged(tenantId, 'vpp');
   return { view: await getVppToken(db, tenantId, id), outcome };
 }
@@ -457,7 +562,9 @@ export async function replaceVppToken(tenantId: number, id: string, file: VppTok
       const sealed = await vault.seal(locator(r), file.sToken, { trx, requestTenantId: tenantId });
       await trx('tenant_apple_vpp_tokens').where({ tenant_id: tenantId, id }).update({
         s_token_enc: sealed, s_token_sha256: sha256Hex(file.sToken), exp_date: file.expDate, org_name: file.orgName ?? r.org_name,
-        state: r.state === 'foreign_mdm' ? 'foreign_mdm' : 'active', state_at: new Date(), last_error_code: CONFIG_PENDING, updated_at: new Date(),
+        state: r.state === 'foreign_mdm' ? 'foreign_mdm' : 'active', state_at: new Date(),
+        // A token refused for its location keeps its reason until it is taken over (INT-INTC-R9).
+        last_error_code: r.state === 'foreign_mdm' && r.last_error_code === LOCATION_IN_USE ? LOCATION_IN_USE : CONFIG_PENDING, updated_at: new Date(),
       });
       await recordDeadline(trx, tenantId, { kind: 'vpp_token', subjectRef: id, label: r.label, notAfter: file.expDate, source: 'brain' });
     });
@@ -476,7 +583,7 @@ export async function replaceVppToken(tenantId: number, id: string, file: VppTok
 }
 
 /** « Supprimer » : the row 'removed' (its licences are no longer managed here), its operations abandoned. */
-export async function removeVppToken(tenantId: number, id: string): Promise<{ label: string }> {
+export async function removeVppToken(tenantId: number, id: string, actor: DbActor = currentActor()): Promise<{ label: string }> {
   const out = await db.transaction(async (trx) => {
     const r = await tokenRow(trx, tenantId, id, { lock: true });
     const now = new Date();
@@ -489,6 +596,7 @@ export async function removeVppToken(tenantId: number, id: string): Promise<{ la
     // Its location is free again for the instance (INT-INTC-R9).
     await trx.raw('SELECT obligarth.vpp_location_release(?::uuid)', [id]);
     for (const k of ['vpp.foreign_mdm', 'vpp.token_invalid', 'vpp.notification_auth_failed'] as const) await resolveInTx(trx, tenantId, k, id);
+    await resolveLocationConflictInTx(trx, tenantId, id, actor);
     for (const fn of syncedHooks) await fn(trx, tenantId, id);
     return { label: r.label };
   });
@@ -837,7 +945,7 @@ export async function finishOperation(tenantId: number, id: string, o: { state: 
 
 export { platformsOfAsset };
 
-export interface SyncOutcome { outcome: 'synced' | 'foreign_mdm' | 'skipped' | 'invalid'; assets: number; assignments: number; changed: boolean }
+export interface SyncOutcome { outcome: 'synced' | 'foreign_mdm' | 'location_in_use' | 'skipped' | 'invalid'; assets: number; assignments: number; changed: boolean }
 
 const MAX_PAGES = 500;
 
@@ -856,26 +964,37 @@ export async function syncToken(tenantId: number, id: string, o: { full: boolean
   }
   try {
     if (r.last_error_code === CONFIG_PENDING && r.state !== 'foreign_mdm') {
-      await configureClient(tenantId, id, { actor: o.actor });
+      await configureClient(tenantId, id, { actor: o.actor, stage: 'sync' });
       r = await tokenRow(db, tenantId, id);
     }
     const calls = await callsOf(r);
     const cfg = await calls.getClientConfig();
     const tenantUuid = (await db('tenants').where({ id: tenantId }).first('uuid') as { uuid: string } | undefined)?.uuid ?? null;
     if (!mdmInfoIsOurs(cfg, r.mdm_info_id, tenantUuid)) {
-      if (r.state !== 'foreign_mdm') await markForeign(tenantId, id, r.label);
+      const location = { name: cfg.locationName ?? r.location_name, uid: cfg.uId ?? r.location_uid };
+      if (await foreignReasonOf(cfg, r.mdm_info_id, id, location.uid) === LOCATION_IN_USE) {
+        // This instance's mdmInfo, another tenant's metadata and claim (FIX-5): marked at the first transition only.
+        await markForeign(tenantId, id, r.label, { reason: LOCATION_IN_USE, location, actor: o.actor, stage: 'sync' });
+        return { ...skip, outcome: 'location_in_use' };
+      }
+      if (r.state !== 'foreign_mdm') await markForeign(tenantId, id, r.label, { reason: 'other_mdm', actor: o.actor, stage: 'sync' });
       return { ...skip, outcome: 'foreign_mdm' };
     }
-    if (r.state === 'foreign_mdm') return { ...skip, outcome: 'foreign_mdm' };
+    if (r.state === 'foreign_mdm') return { ...skip, outcome: r.last_error_code === LOCATION_IN_USE ? 'location_in_use' : 'foreign_mdm' };
     // A location another tenant of this instance claimed (taken over by it, or configured first), whether Apple echoes
-    // the metadata or not (INT-INTC-R9): 'foreign_mdm' here too.
+    // the metadata or not (INT-INTC-R9): 'foreign_mdm' here too, with its own reason, alerts and audit entry (first
+    // transition only); nothing is written at Apple.
     if (!(await claimLocation(db, id, cfg.uId ?? r.location_uid, false))) {
-      await markForeign(tenantId, id, r.label);
-      return { ...skip, outcome: 'foreign_mdm' };
+      await markForeign(tenantId, id, r.label, {
+        reason: LOCATION_IN_USE, actor: o.actor, stage: 'sync',
+        location: { name: cfg.locationName ?? r.location_name, uid: cfg.uId ?? r.location_uid },
+      });
+      return { ...skip, outcome: 'location_in_use' };
     }
     if (!cfg.mdmInfo?.id) {
       // Our configuration was cleared (by an administrator at Apple): written again, with a new secret.
-      await configureClient(tenantId, id, { actor: o.actor });
+      const again = await configureClient(tenantId, id, { actor: o.actor, stage: 'sync' });
+      if (again !== 'configured') return { ...skip, outcome: again === 'location_in_use' ? 'location_in_use' : 'foreign_mdm' };
     }
     const assets: VppAssetRow[] = [];
     for (let page = 0, n = 0; n < MAX_PAGES; n++) {

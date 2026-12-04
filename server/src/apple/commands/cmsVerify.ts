@@ -13,7 +13,9 @@ import { DerError, TAG, derChildren, derOid, derRead, issuerAndSerialOf, type De
 // PSS…) is 'unsupported', never taken for valid. The chain of the signer is
 // then looked for up to a root of Node's store (tls.rootCertificates),
 // through the certificates the SignedData carries (each intermediate a CA),
-// each within its dates:
+// each within its dates, the chain within its pathLenConstraints and the
+// signer's extended key usage one a profile's signer may carry, which no
+// intermediate's excludes (INT-INTC-R8):
 // `trusted` says whether one was found (an author's own certificate is valid,
 // not trusted). Definite DER only (der.ts). Pure; no network.
 // =============================================================================
@@ -55,6 +57,8 @@ const OID_SIGNED_DATA = oid('1.2.840.113549.1.7.2');
 const OID_MESSAGE_DIGEST = oid('1.2.840.113549.1.9.4');
 const CTX1 = 0xa1;
 const MAX_CHAIN = 8;
+/** The paths chainsToRoot tries at most. */
+const MAX_CHAIN_STEPS = 64;
 
 const bytes = (buf: Buffer, n: DerNode): Buffer => buf.subarray(n.start, n.end);
 const content = (buf: Buffer, n: DerNode): Buffer => buf.subarray(n.contentStart, n.end);
@@ -78,21 +82,114 @@ function rootStore(): X509Certificate[] {
 
 const within = (c: X509Certificate, now: Date): boolean => new Date(c.validFrom) <= now && now <= new Date(c.validTo);
 
-/** Does `cert` chain up to a root of the store through `pool`, every certificate within its dates? */
+const OID_BASIC_CONSTRAINTS = oid('2.5.29.19');
+const TAG_BOOLEAN = 0x01;
+const CTX3 = 0xa3;
+
+/**
+ * The pathLenConstraint of a certificate's basicConstraints (RFC 5280 §4.2.1.9), read from its DER: a number, or
+ * null when the extension or the field is absent (no limit). Throws DerError when the extension cannot be read: the
+ * caller then takes the chain for untrusted, never for unlimited.
+ */
+export function pathLenOf(raw: Buffer): number | null {
+  const cert = derRead(raw, 0);
+  if (cert.tag !== TAG.SEQUENCE) throw new DerError('not a certificate');
+  const tbs = derChildren(raw, cert)[0];
+  if (!tbs || tbs.tag !== TAG.SEQUENCE) throw new DerError('not a certificate');
+  const exts = derChildren(raw, tbs).find((f) => f.tag === CTX3);
+  if (!exts) return null;
+  const list = derChildren(raw, exts)[0];
+  if (!list || list.tag !== TAG.SEQUENCE) throw new DerError('unreadable extensions');
+  for (const ext of derChildren(raw, list)) {
+    const f = derChildren(raw, ext);
+    if (f[0]?.tag !== TAG.OID || bytes(raw, f[0]).toString('hex') !== OID_BASIC_CONSTRAINTS) continue;
+    const value = f[f.length - 1];                                      // extnID, critical (optional), extnValue
+    if (!value || value.tag !== TAG.OCTET_STRING) throw new DerError('unreadable basicConstraints');
+    const inner = content(raw, value);
+    const bc = derRead(inner, 0);
+    if (bc.tag !== TAG.SEQUENCE || bc.end !== inner.length) throw new DerError('unreadable basicConstraints');
+    const fields = derChildren(inner, bc);
+    const len = fields.find((n) => n.tag === TAG.INTEGER);
+    if (!len) return null;
+    if (fields.some((n) => n.tag !== TAG.INTEGER && n.tag !== TAG_BOOLEAN)) throw new DerError('unreadable basicConstraints');
+    const v = content(inner, len);
+    if (v.length === 0 || v.length > 4 || (v[0] & 0x80) !== 0) throw new DerError('invalid pathLenConstraint');
+    return v.reduce((n, b) => n * 256 + b, 0);
+  }
+  return null;
+}
+
+// The extended key usages a signer of a configuration profile may carry (RFC 5280 §4.2.1.12). Real profiles are
+// signed with S/MIME, code signing and also TLS server certificates; a certificate without the extension may be
+// used for any purpose. timeStamping, OCSPSigning… alone are never a profile's signer.
+const EKU_ANY = '2.5.29.37.0';
+const SIGNER_EKUS = [
+  '1.3.6.1.5.5.7.3.4',  // emailProtection
+  '1.3.6.1.5.5.7.3.3',  // codeSigning
+  '1.3.6.1.5.5.7.3.1',  // serverAuth
+  '1.3.6.1.5.5.7.3.2',  // clientAuth
+];
+
+/** The extended key usages of a certificate (Node's keyUsage), undefined when it has no such extension. */
+const ekuOf = (c: X509Certificate): string[] | undefined => (Array.isArray(c.keyUsage) ? c.keyUsage : undefined);
+
+/**
+ * The constraints of a chain [signer, intermediates…, root] beyond its signatures and dates:
+ *  - pathLenConstraint: a CA certificate (an intermediate or the root) with pathLen n has at most n intermediates
+ *    below it in the chain, self-issued ones (subject = issuer) not counted (RFC 5280 §6.1.4 (l), (m));
+ *  - the signer's extended key usage: absent (any purpose), anyExtendedKeyUsage, or one of SIGNER_EKUS;
+ *  - an intermediate that carries an extended key usage narrows the signer's: it must hold anyExtendedKeyUsage or
+ *    one of the usages retained for the signer (the usages the whole chain allows must not be empty). The root's
+ *    is not read (a trust anchor's own extensions are not constraints, RFC 5280 §6.1.1 (d)).
+ * Any extension that cannot be read: the chain is not trusted.
+ */
+function chainConstraintsHold(chain: X509Certificate[]): boolean {
+  try {
+    for (let k = 1; k < chain.length; k++) {
+      const pathLen = pathLenOf(chain[k].raw);
+      if (pathLen === null) continue;
+      const below = chain.slice(1, k).filter((c) => c.subject !== c.issuer).length;
+      if (below > pathLen) return false;
+    }
+  } catch (err) {
+    if (err instanceof DerError) return false;
+    throw err;
+  }
+  const signer = ekuOf(chain[0]);
+  let usable = !signer || signer.includes(EKU_ANY) ? [...SIGNER_EKUS] : SIGNER_EKUS.filter((u) => signer.includes(u));
+  if (usable.length === 0) return false;
+  for (const ca of chain.slice(1, -1)) {
+    const eku = ekuOf(ca);
+    if (!eku || eku.includes(EKU_ANY)) continue;
+    usable = usable.filter((u) => eku.includes(u));
+    if (usable.length === 0) return false;
+  }
+  return true;
+}
+
+/** Does `cert` chain up to a root of the store through `pool`, every certificate within its dates, the chain within
+ *  its constraints (chainConstraintsHold)? Every path through the pool is tried (a small, bounded set). */
 function chainsToRoot(cert: X509Certificate, pool: X509Certificate[], now: Date, store: X509Certificate[]): boolean {
-  let current = cert;
-  for (let depth = 0; depth < MAX_CHAIN; depth++) {
+  // Certificates of one name that issue one another would make the paths many: the steps are bounded.
+  let steps = 0;
+  const walk = (chain: X509Certificate[]): boolean => {
+    if (++steps > MAX_CHAIN_STEPS) return false;
+    const current = chain[chain.length - 1];
     if (!within(current, now)) return false;
-    const root = store.find((r) => current.checkIssued(r) && current.verify(r.publicKey));
-    if (root) return within(root, now);
+    for (const root of store) {
+      if (current.checkIssued(root) && current.verify(root.publicKey) && within(root, now) && chainConstraintsHold([...chain, root])) return true;
+    }
+    if (chain.length >= MAX_CHAIN) return false;
     if (current.checkIssued(current)) return false;                     // self-signed, not a root of the store
     // An intermediate must be a CA (basicConstraints cA): a leaf a public CA issued (a TLS server certificate, say)
     // never issues a signer that would then read as trusted.
-    const next = pool.find((p) => p !== current && p.ca && current.checkIssued(p) && current.verify(p.publicKey));
-    if (!next) return false;
-    current = next;
-  }
-  return false;
+    for (const next of pool) {
+      if (chain.includes(next) || !next.ca || !current.checkIssued(next) || !current.verify(next.publicKey)) continue;
+      if (walk([...chain, next])) return true;
+    }
+    return false;
+  };
+  return walk([cert]);
 }
 
 function signatureMatches(cert: X509Certificate, sig: SigKind, hash: string, data: Buffer, signature: Buffer): boolean {

@@ -2,6 +2,7 @@ import { createHash, X509Certificate } from 'node:crypto';
 import type { Knex } from 'knex';
 import { z } from 'zod';
 import { config } from '../../config';
+import { retryOnDeadlock } from '../../db/deadlock';
 import { jobIdFor, registerJob, type JobContext, type JobHandle, type JobResult } from '../../jobs';
 import { unenrollCleanup } from '../../mdm/registry/unenroll';
 import { runOnboardSteps, type OnboardStepContext } from '../../mdm/registry/onboard';
@@ -119,9 +120,9 @@ async function onboard(ctx: JobContext<DeviceJob>): Promise<JobResult> {
         } else if (sha !== facts.certSha256) {
           identity = 'other_cycle';
         } else {
-          const stored = await ctx.withTenant((trx) => trx('apple_devices')
+          const stored = await retryOnDeadlock(() => ctx.withTenant((trx) => trx('apple_devices')
             .where({ tenant_id: tenantId, device_id: deviceId, cert_sha256: sha }).whereNull('identity_cert_pem')
-            .update({ identity_cert_pem: pem, updated_at: new Date() }));
+            .update({ identity_cert_pem: pem, updated_at: new Date() })));
           identity = stored ? 'stored' : 'present';
         }
       } catch (err) {
@@ -141,7 +142,9 @@ async function onboard(ctx: JobContext<DeviceJob>): Promise<JobResult> {
 async function awaitConfiguration(ctx: JobContext<DeviceJob>): Promise<JobResult> {
   const tenantId = ctx.tenantId as number;
   const deviceId = ctx.payload.deviceId;
-  const plan = await ctx.withTenant(async (trx) => {
+  // Only database statements, idempotent (the plan of this cycle kept when running): a transaction cancelled by a
+  // deadlock (40P01, seen in the control of lot C) is played again at once rather than after the job's retry delay.
+  const plan = await retryOnDeadlock(() => ctx.withTenant(async (trx) => {
     const d = await trx('devices').where({ tenant_id: tenantId, id: deviceId }).forUpdate().first('enrollment_state') as
       { enrollment_state: string } | undefined;
     if (!d || d.enrollment_state !== 'awaiting_configuration') return null;
@@ -159,7 +162,7 @@ async function awaitConfiguration(ctx: JobContext<DeviceJob>): Promise<JobResult
     const running = await trx('apple_setup_plans').where({ tenant_id: tenantId, device_id: deviceId }).first('deadline_at') as
       { deadline_at: Date } | undefined;
     return { started: false, deadlineAt: running ? new Date(running.deadline_at) : deadlineAt };
-  });
+  }));
   if (!plan) return { output: { skipped: 'not_awaiting_configuration' } };
   if (setupRunner) await setupRunner({ job: ctx, tenantId, deviceId, deadlineAt: plan.deadlineAt });
   return { output: { plan: plan.started ? 'started' : 'running', runner: setupRunner !== null } };

@@ -53,6 +53,19 @@ export interface OpsStatusDto {
   stage: OpsStageDto;
   /** The half-yearly restore drill of the backups (deadline backup_restore_drill; null: not readable right now). */
   restoreDrill: OpsRestoreDrillDto | null;
+  /** Can the runtime role read the outbox of apple-edge of every tenant (INT-B1-R9; alert outbox.reader_membership)? */
+  outboxReader: OpsOutboxReaderDto;
+}
+
+/** The access of the runtime role to apple_edge.outbox (lot FIX, FIX-6). Never blocks the start nor the readiness. */
+export interface OpsOutboxReaderDto {
+  /** isolated: through the guarded functions only; exposed: readable directly; unknown: not checked yet. */
+  state: 'isolated' | 'exposed' | 'unknown';
+  /** Member of apple_edge_outbox_reader (itself, or through obligarth_reader). */
+  member: boolean;
+  /** A privilege SELECT or UPDATE on apple_edge.outbox (on the table or a column, granted or inherited). */
+  tablePrivilege: boolean;
+  checkedAt: string | null;
 }
 
 // ── Backups of the instance (P0-13 T9, FND-09; decisions D9, D10) ──────────────────────────────────────────────

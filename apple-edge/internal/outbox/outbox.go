@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
 	"github.com/MeeJay/Obligarth/apple-edge/internal/ids"
 	"github.com/MeeJay/Obligarth/apple-edge/internal/obs"
@@ -103,7 +104,7 @@ func (w *Writer) Insert(ctx context.Context, q Querier, evs ...Event) error {
 INSERT INTO apple_edge.outbox (event_id, scope, tenant_key, type, enrollment_id, command_uuid, request_id, occurred_at, payload)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
 			ids.NewUUID(), e.Scope, nullIf(e.Tenant), e.Type, nullIf(e.EnrollmentID), nullIf(e.CommandUUID),
-			nullIf(e.RequestID), e.OccurredAt.UTC(), string(b))
+			nullIf(e.RequestID), e.OccurredAt.UTC(), bytesString(b))
 		if err != nil {
 			w.metrics.OutboxWrites.Inc("error")
 			return fmt.Errorf("outbox: insert %s: %w", e.Type, err)
@@ -172,6 +173,17 @@ func (w *Writer) flush(ctx context.Context, logger *obs.Logger) {
 		logger.Info("msg", "outbox notify", "err", err)
 		w.pending.Store(true)
 	}
+}
+
+// bytesString returns b as a string without copying it: b is a fresh
+// result of json.Marshal that nothing writes to afterwards, and the driver
+// only reads the parameter. A large command result is not copied once more
+// (lot FIX, AE-B0-R3).
+func bytesString(b []byte) string {
+	if len(b) == 0 {
+		return ""
+	}
+	return unsafe.String(unsafe.SliceData(b), len(b))
 }
 
 func nullIf(s string) sql.NullString { return sql.NullString{String: s, Valid: s != ""} }

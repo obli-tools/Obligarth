@@ -63,6 +63,10 @@ export const APPLE_ALERTS = {
   'ade.assignment_failed': { scope: 'tenant', severity: 'warning', title: 'ADE profile assignment failed', message: '{count} device(s) could not receive their ADE profile.' },
   // ── Apps and Books ────────────────────────────────────────────────────────
   'vpp.foreign_mdm': { scope: 'tenant', severity: 'critical', title: 'Content token used elsewhere', message: 'The content token {label} is used by another MDM.' },
+  // INT-INTC-R9 (lot FIX): the location of the token is claimed by another tenant of this instance; never which one.
+  'vpp.location_in_use': { scope: 'tenant', severity: 'critical', title: 'Apple Business location already connected', message: 'The Apple Business location of the content token {label} is already connected to another organisation of this platform.' },
+  // The platform's view of the same conflict: the requesting tenant and the location (never the holder: the claim does not say it).
+  'vpp.location_conflict': { scope: 'master', severity: 'warning', title: 'Apple Business location claimed twice', message: 'Tenant #{tenantId} connected a content token of the location {locationName}, already connected to another tenant of this instance.' },
   'vpp.token_invalid': { scope: 'tenant', severity: 'critical', title: 'Content token invalid', message: 'The content token {label} is no longer valid: import a new one.' },
   'vpp.operation_failed': { scope: 'tenant', severity: 'warning', title: 'Apps and Books operations failed', message: '{count} licence operation(s) failed.' },
   'vpp.notification_auth_failed': { scope: 'tenant', severity: 'warning', title: 'Apps and Books notifications refused', message: '{count} notification(s) presented a wrong secret.' },
@@ -96,6 +100,8 @@ export const APPLE_ALERTS = {
   'edge.incompatible': { scope: 'master', severity: 'critical', title: 'Device service version incompatible', message: 'apple-edge runs version {version}, out of the compatibility matrix of this brain: calls refused.' },
   'edge.auth_failed': { scope: 'master', severity: 'critical', title: 'Device service refuses the brain', message: 'apple-edge refused the token of the brain: check the secret apple_edge_api_token on both sides.' },
   'edge.kek_shared': { scope: 'master', severity: 'critical', title: 'Same key for the brain and the device service', message: 'apple-edge and the brain use the same key encryption key: give each service its own.' },
+  // The runtime role can read apple_edge.outbox of every tenant (INT-B1-R9; db/outboxReader.ts): never blocks the start.
+  'outbox.reader_membership': { scope: 'master', severity: 'critical', title: 'Device service outbox readable by the runtime role', message: 'The runtime role of the brain can read the apple-edge outbox of every tenant (member of apple_edge_outbox_reader, or a direct privilege on apple_edge.outbox). Set EDGE_OUTBOX_READER_GRANTEE=obligarth_owner for apple-edge, then run apple-edge migrate up.' },
   'mdm.command_invalid': { scope: 'master', severity: 'critical', title: 'Command refused by the device service', message: 'apple-edge refused a {requestType} command ({code}).' },
   'ddm.relay_auth_failed': { scope: 'master', severity: 'critical', title: 'DDM relay signatures refused', message: '{count} request(s) of the DDM relay failed their signature.' },
   'ddm.secret_in_declaration': { scope: 'master', severity: 'critical', title: 'Secret in a declaration', message: 'A declaration of {provider} carried a secret and was refused.' },

@@ -354,6 +354,13 @@ func (r *Registry) reportLoadFailure(ctx context.Context, key string) {
 		r.failMu.Unlock()
 		return
 	}
+	// Marks older than the hour no longer hold anything back: dropped, so
+	// the keys of removed tenants do not stay (lot FIX, AE-B0-R3).
+	for k, t := range r.failReported {
+		if time.Since(t) >= time.Hour {
+			delete(r.failReported, k)
+		}
+	}
 	r.failReported[key] = time.Now()
 	r.failMu.Unlock()
 	if err := r.out.Emit(ctx, outbox.P("tenant.load_failed", map[string]any{"key": key, "state": "load_failed"})); err != nil {

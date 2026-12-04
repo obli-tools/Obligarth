@@ -58,6 +58,8 @@ function jobsFamilies(s: Awaited<ReturnType<typeof jobs.metricsSnapshot>>): Metr
       o.events.map((e) => ({ labels: { type: e.type, outcome: e.outcome }, value: e.value }))),
     family('obligarth_outbox_dead_letters_total', 'Outbox events moved to the dead letters, by reason', 'counter',
       o.deadLetters.map((e) => ({ labels: { reason: e.reason }, value: e.value }))),
+    family('obligarth_outbox_batch_replays_total', 'Outbox batches cancelled by a lock conflict and played again, by SQLSTATE', 'counter',
+      o.batchReplays.map((e) => ({ labels: { code: e.code }, value: e.value }))),
     histogram('obligarth_outbox_batch_duration_seconds', 'Duration of the batches of the outbox consumer',
       [{ buckets: o.batchDuration.buckets, sum: o.batchDuration.sum, count: o.batchDuration.count }]),
     single('obligarth_outbox_pending', 'Outbox events not consumed yet', 'gauge', o.pending),

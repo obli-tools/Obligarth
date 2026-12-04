@@ -183,6 +183,13 @@ function failure(reason: 'unknown_tenant' | 'handler_error', code: string, prior
 const deadLetter = (reason: DeadLetterReason, code: string, priorAttempts: number): EventOutcome =>
   ({ kind: 'dead_letter', reason, code, attempts: priorAttempts + 1 });
 
+/** SQLSTATE of a statement cancelled by a lock conflict, not by its data: chosen as the victim of a deadlock
+ *  (40P01), or a lock not obtained within lock_timeout (55P03). null for any other failure. */
+export function lockConflictCode(err: unknown): '40P01' | '55P03' | null {
+  const code = (err as { code?: unknown })?.code;
+  return code === '40P01' || code === '55P03' ? code : null;
+}
+
 /** Is `enrollmentId` an enrollment of the tenant `key` ('<key>_<id>', or a user channel '<key>_<id>:<user>')? */
 export function enrollmentOfTenant(key: string | null, enrollmentId: string | null): boolean {
   if (enrollmentId === null) return true;
@@ -190,9 +197,10 @@ export function enrollmentOfTenant(key: string | null, enrollmentId: string | nu
 }
 
 /** Applies one event in `trx`, through `o.scope`. Never throws for a failure of the event itself (its
- *  outcome says it); throws only when the transaction itself fails (a savepoint that cannot be released or
- *  rolled back: the batch fails). Before its own statements, the caller takes back its context
- *  (o.scope.toNone()). */
+ *  outcome says it); throws when the transaction itself fails (a savepoint that cannot be released or
+ *  rolled back: the batch fails) and, outside a redrive, when its handler is the victim of a deadlock (40P01:
+ *  its savepoint rolled back, the consumer plays the whole batch again). Before its own statements,
+ *  the caller takes back its context (o.scope.toNone()). */
 export async function applyEvent(trx: Knex.Transaction, row: OutboxRow, o: ApplyOptions): Promise<{ outcome: EventOutcome; tenantId: number | null }> {
   const seq = String(row.seq);
   const base = { eventId: String(row.event_id), seq, type: String(row.type) };
@@ -237,6 +245,11 @@ export async function applyEvent(trx: Knex.Transaction, row: OutboxRow, o: Apply
     // The rollback drops the handler's writes and jobs; the consumer's
     // context again. A failure here fails the batch.
     await o.scope.failed();
+    // The victim of a deadlock (40P01) is not a defect of the event: the consumer's pass rolls back whole and
+    // plays the batch again at once, without counting an attempt (lot FIX, consumer.ts). A lock_timeout
+    // (55P03) stays the event's own retry: a lock held that long by another transaction would hold the replays
+    // of the whole batch too. A redrive keeps its single transaction: its outcome says the failure.
+    if (!o.redrive && lockConflictCode(err) === '40P01') throw err;
     const s = sanitizeError(err);
     if (tenantId !== null && s.code === 'pg_23503' && !(await tenantExists(trx, tenantId))) {
       // The tenant's deletion committed during the batch (README §5): a row

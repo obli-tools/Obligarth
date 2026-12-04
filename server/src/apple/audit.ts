@@ -69,6 +69,9 @@ export function registerAppleAuditActions(): void {
     // Lot C4: the renewal of a content token, a synchronisation asked from the console.
     { name: 'integration.vpp_token_replaced', criticality: 'critical', label: 'Apps and Books token replaced' },
     { name: 'integration.vpp_sync_requested', criticality: 'standard', label: 'Apps and Books synchronisation requested' },
+    // Lot FIX (INT-INTC-R9): a content token refused because its location is another tenant's of this instance (the
+    // fact found at the import or a synchronisation, written after it; nothing of the other tenant).
+    { name: 'apple.vpp_location_conflict', criticality: 'standard', label: 'Apps and Books location held by another tenant' },
     // Retirement, transfer, recovery, support (§13, §11.6)
     { name: 'apple.device_identity_revoked', criticality: 'critical', label: 'Device identity revoked' },
     { name: 'apple.device_transfer_executed', criticality: 'critical', label: 'Device transfer executed' },

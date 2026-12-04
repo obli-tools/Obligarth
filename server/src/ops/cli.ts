@@ -199,7 +199,8 @@ async function queueRecovery(): Promise<StepOutcome> {
   if (config.apple.mode === 'on') {
     // The queues and schedules as the paused server keeps them (same registry), then the two sends.
     await jobs.start({ mode: 'paused' });
-    report.appleRestoreCheck = (await sendRestoreCheck()) ? 'queued' : 'already_queued';
+    const restore = await sendRestoreCheck();
+    report.appleRestoreCheck = restore.queued === 'new' ? 'queued' : restore.queued === 'existing' ? 'already_queued' : 'already_running';
     const vpp = defaultRuntime.registry.get('vpp.sync-all');
     report.vppSyncAll = vpp ? ((await defaultRuntime.sendJob(vpp, {}, {}, null)) ? 'queued' : 'already_queued') : 'not_registered';
   } else {

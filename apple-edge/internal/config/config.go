@@ -30,8 +30,10 @@ const (
 )
 
 // Policies of the DDM relay's response signature (the same values as package
-// ddm's ResponseSig*). TODO(F100): default to require-v2 once every brain in
-// production signs v2.
+// ddm's ResponseSig*). require-v2 is the default: the brain signs every answer
+// in v2 and both containers are deployed together. accept-v1 is only an
+// explicit escape hatch (a staggered deployment against an older brain): it is
+// logged as a warning at start-up and is meant to be removed.
 const (
 	DDMResponseSigAcceptV1  = "accept-v1"
 	DDMResponseSigRequireV2 = "require-v2"
@@ -61,8 +63,8 @@ type Config struct {
 
 	DDMURL         string
 	DDMHMACKeyFile string
-	// DDMResponseSignature: DDMResponseSigAcceptV1 (default) or
-	// DDMResponseSigRequireV2 (see package ddm, review F100).
+	// DDMResponseSignature: DDMResponseSigRequireV2 (default) or, by an
+	// explicit choice only, DDMResponseSigAcceptV1 (see package ddm, review F100).
 	DDMResponseSignature string
 
 	APNsURL         string
@@ -131,7 +133,7 @@ func Load(getenv func(string) string) (*Config, error) {
 		APITokenNextFile:         p.str("EDGE_API_TOKEN_NEXT_FILE", ""),
 		DDMURL:                   p.str("EDGE_DDM_URL", "http://server:3001/internal/apple-edge/ddm"),
 		DDMHMACKeyFile:           p.str("EDGE_DDM_HMAC_KEY_FILE", ""),
-		DDMResponseSignature:     p.str("EDGE_DDM_RESPONSE_SIGNATURE", DDMResponseSigAcceptV1),
+		DDMResponseSignature:     p.str("EDGE_DDM_RESPONSE_SIGNATURE", DDMResponseSigRequireV2),
 		APNsURL:                  strings.TrimRight(p.str("EDGE_APNS_URL", "https://api.push.apple.com"), "/"),
 		APNsExtraCAFile:          p.str("EDGE_APNS_EXTRA_CA_FILE", ""),
 		APNsExpiration:           p.duration("EDGE_APNS_EXPIRATION", 72*time.Hour, 0, 30*24*time.Hour),
@@ -147,7 +149,7 @@ func Load(getenv func(string) string) (*Config, error) {
 		OutboxRetention:          p.duration("EDGE_OUTBOX_RETENTION", 168*time.Hour, time.Minute, 90*24*time.Hour),
 		RetireAfter:              p.duration("EDGE_RETIRE_AFTER", 720*time.Hour, 0, 365*24*time.Hour),
 		BodyCheckin:              p.size("EDGE_BODY_CHECKIN", 4<<20, 1<<10, 32<<20),
-		BodyMDM:                  p.size("EDGE_BODY_MDM", 16<<20, 1<<10, 32<<20),
+		BodyMDM:                  p.size("EDGE_BODY_MDM", defaultBodyMDM, 1<<10, maxBodyMDM),
 		BodySCEP:                 p.size("EDGE_BODY_SCEP", 256<<10, 1<<10, 2<<20),
 		MaxHeaderBytes:           int(p.size("EDGE_MAX_HEADER_BYTES", 64<<10, 4<<10, 1<<20)),
 		MaxInflight:              p.integer("EDGE_MAX_INFLIGHT", 1024, 1, 1<<20),
@@ -169,7 +171,8 @@ func Load(getenv func(string) string) (*Config, error) {
 	}
 	if c.LargeBodyTenant > c.LargeBodyBudget || c.LargeBodyTenant <= c.BodyMDM {
 		return nil, fmt.Errorf("EDGE_LARGE_BODY_TENANT (%d bytes) must exceed EDGE_BODY_MDM (%d bytes) and stay within the large-body budget (%d bytes; "+
-			"EDGE_LARGE_BODY_BUDGET, by default a sixteenth of GOMEMLIMIT): raise GOMEMLIMIT and the container's memory limit, or lower EDGE_BODY_MDM",
+			"EDGE_LARGE_BODY_BUDGET, by default a twelfth of GOMEMLIMIT, or of 80 %% of the container's memory limit when GOMEMLIMIT is not set): "+
+			"raise GOMEMLIMIT and the container's memory limit, or lower EDGE_BODY_MDM",
 			c.LargeBodyTenant, c.BodyMDM, c.LargeBodyBudget)
 	}
 	if c.Env != EnvProduction && c.Env != EnvDevelopment {
@@ -181,29 +184,50 @@ func Load(getenv func(string) string) (*Config, error) {
 	if c.DDMResponseSignature != DDMResponseSigAcceptV1 && c.DDMResponseSignature != DDMResponseSigRequireV2 {
 		return nil, fmt.Errorf("EDGE_DDM_RESPONSE_SIGNATURE must be %q or %q", DDMResponseSigAcceptV1, DDMResponseSigRequireV2)
 	}
+	switch strings.ToLower(strings.TrimSpace(getenv("EDGE_AUTO_MEMLIMIT"))) {
+	case "", "on", "off":
+	default:
+		return nil, errors.New(`EDGE_AUTO_MEMLIMIT must be "on" (default) or "off"`)
+	}
 	if c.LogLevel != "info" && c.LogLevel != "debug" {
 		return nil, errors.New(`EDGE_LOG_LEVEL must be "info" or "debug"`)
 	}
 	return c, nil
 }
 
-// memoryLimit is the soft memory limit of the Go runtime (GOMEMLIMIT),
+// Default and largest EDGE_BODY_MDM (bytes).
+const (
+	defaultBodyMDM = 16 << 20
+	maxBodyMDM     = 32 << 20
+)
+
+// memoryLimit is the soft memory limit of the Go runtime (GOMEMLIMIT, or
+// the default ApplyDefaultMemoryLimit derived from the container's limit),
 // math.MaxInt64 when none is set; tests replace it.
 var memoryLimit = func() int64 { return debug.SetMemoryLimit(-1) }
 
 // LargeBodyAmplification is the memory a large command result costs per
-// byte while it is checked, decoded, converted and written to the outbox:
-// measured on lot C0 at 14 times its size (a signed result of 16 MiB of a
+// byte while it is checked, decoded, converted and written to the outbox.
+// Measured on lot C0 at 14 times its size (a signed result of 16 MiB of a
 // queued InstalledApplicationList: 228 MiB of committed memory over the
-// idle process, under GOMEMLIMIT=410MiB), rounded up for the garbage the
-// collector has not yet returned.
-const LargeBodyAmplification = 16
+// idle process, under GOMEMLIMIT=410MiB), hence 16 then. Lot FIX removed
+// three copies of the body (the two io.ReadAll of NanoMDM's HTTP layer, the
+// second tree of the outbox conversion, the string copy of the outbox
+// payload): the same result now peaks at 9.2 times its size in use on the
+// heap with the default pacing of the collector, steadily (8.6 to 14.4
+// before, depending on when the collector ran), 5.8 times when it collects
+// at every tenth of growth (6.1 to 6.3 before); it allocates 25.8 times its
+// size in all (31.5 before). 12 keeps about 30 % over the paced measure for
+// the garbage not yet returned.
+const LargeBodyAmplification = 12
 
 // DefaultLargeBodyBudget returns the default byte budget of the large
 // bodies in flight: two bodies of the largest size of the /mdm route and
-// 2 MiB, within a sixteenth of the memory limit of the process when one is
-// set (GOMEMLIMIT, 80 % of the container's mem_limit: with 410 MiB, 25.6 MiB,
-// one body of 16 MiB and smaller ones at once).
+// 2 MiB, within a twelfth (LargeBodyAmplification) of the memory limit of
+// the process when one is set (GOMEMLIMIT, 80 % of the container's
+// mem_limit, or the same 80 % applied by ApplyDefaultMemoryLimit when
+// GOMEMLIMIT is not set: with 410 MiB, 34 MiB, two bodies of 16 MiB at
+// once).
 func DefaultLargeBodyBudget(bodyMDM, memLimit int64) int64 {
 	b := 2*bodyMDM + 2<<20
 	if memLimit > 0 && memLimit < math.MaxInt64 {

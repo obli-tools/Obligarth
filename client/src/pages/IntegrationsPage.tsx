@@ -513,7 +513,10 @@ function VppCard({ s, onChange }: { s: IntegrationsSummary; onChange: () => void
               <div><dt className="text-text-muted">{t('apple.integrations.vpp.notifications') || 'Notifications of Apple'}</dt>
                 <dd>{v.testNotificationAt ? (t('apple.integrations.vpp.notificationsOk') || 'Received') : (t('apple.integrations.vpp.notificationsNone') || 'Not received yet')}</dd></div>
             </dl>
-            {v.state === 'foreign_mdm' && (
+            {v.state === 'foreign_mdm' && v.lastErrorCode === 'location_in_use' && (
+              <p className="text-xs text-amber-500">{t('apple.integrations.vpp.locationInUse') || 'The Apple Business location of this content token is already connected to another organisation of this platform. Its licences stay managed there; take the token over only if this location really moves to this organisation.'}</p>
+            )}
+            {v.state === 'foreign_mdm' && v.lastErrorCode !== 'location_in_use' && (
               <p className="text-xs text-amber-500">{t('apple.integrations.vpp.foreignHelp') || 'Another MDM uses this content token. Taking it over moves the management of the licences of this location here: that MDM can no longer install them.'}</p>
             )}
             {v.state === 'invalid' && <p className="text-xs text-status-down">{t('apple.integrations.vpp.invalidHelp') || 'Apple no longer accepts this content token: download a new one from Apple Business and replace it.'}</p>}
@@ -560,7 +563,8 @@ function VppCard({ s, onChange }: { s: IntegrationsSummary; onChange: () => void
       {adding && <AddVppModal onClose={() => setAdding(false)} onAdd={(label, hint, file) => run('new', async () => {
         const r = await integrationsApi.importVppToken(label, file, hint || null);
         setAdding(false);
-        if (r.outcome === 'foreign_mdm') toast(t('apple.integrations.vpp.importedForeign') || 'Content token connected, but another MDM uses it: take it over to manage its licences here.', { duration: 9000 });
+        if (r.outcome === 'location_in_use') toast(t('apple.integrations.vpp.importedLocationInUse') || 'Content token connected, but its Apple Business location is already connected to another organisation of this platform: its licences are not managed here.', { duration: 9000 });
+        else if (r.outcome === 'foreign_mdm') toast(t('apple.integrations.vpp.importedForeign') || 'Content token connected, but another MDM uses it: take it over to manage its licences here.', { duration: 9000 });
       }, t('apple.integrations.vpp.imported') || 'Content token connected')} />}
       {takeover && <TakeoverModal token={takeover} onClose={() => setTakeover(null)} onConfirm={() => run(takeover.id, async () => {
         const r = await integrationsApi.takeOverVppToken(takeover.id);

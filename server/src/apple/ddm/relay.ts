@@ -49,7 +49,9 @@ import type { DroppedDeclaration } from './validate';
 // X-Edge-Response-Signature, which binds the answer (status, body) to its
 // request (timestamp, X-Edge-Nonce, body; review F100, see edge/hmac.ts). An
 // apple-edge of an older version ignores v2 and sends no nonce (signed as
-// empty), so either container may restart first. The reads a device repeats (tokens,
+// empty); a current one requires v2 by default, so no authenticated answer
+// may leave without it (only the unsigned 401 of a refused signature, which
+// apple-edge answers 502). The reads a device repeats (tokens,
 // declaration-items, a declaration) cost one statement in the tenant's
 // context, outside any transaction; under a burst, the pure reads (tokens, a
 // declaration) of one tenant that arrive in the same turn of the event loop

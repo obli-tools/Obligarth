@@ -64,6 +64,12 @@ func run(args []string) int {
 		fmt.Fprint(os.Stderr, usage)
 		return 2
 	}
+	if args[0] == "serve" && len(args) == 1 {
+		// The soft memory limit first: Load sizes the large-body budget from
+		// it (lot FIX, AE-B0-R3). The configuration is not read yet, so the
+		// log level is taken from its variable.
+		config.ApplyDefaultMemoryLimit(obs.NewLogger(os.Stdout, os.Getenv("EDGE_LOG_LEVEL") == "debug"))
+	}
 	cfg, err := config.Load(os.Getenv)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "configuration:", err)

@@ -209,14 +209,16 @@ export function createAppleEdgeAdminRouter(): Router {
     const tenantId = tenantIdOf(req);
     await requireTenantRow(tenantId);
     if (config.apple.mode !== 'on') throw new AppError(503, 'The Apple integration is turned off on this instance', 'appleIntegrationDisabled');
-    const jobId = await sendTenantReconcile(tenantId, true);
-    res.status(202).json({ data: { jobId } });
+    // Never a null id (INT-INTC-R5): a new job, the tenant's pass already queued (pulled forward to now, made full) or
+    // a full one running; 409 reconcileNarrowerRunning while an incremental pass runs (nothing queued for the ask).
+    const { jobId, queued, startAfter } = await sendTenantReconcile(tenantId, true);
+    res.status(202).json({ data: { jobId, queued, startAfter } });
   }));
 
   router.post('/restore-check', wrap(async (_req, res) => {
     if (config.apple.mode !== 'on') throw new AppError(503, 'The Apple integration is turned off on this instance', 'appleIntegrationDisabled');
-    const jobId = await sendRestoreCheck();
-    res.status(202).json({ data: { jobId } });
+    const { jobId, queued, startAfter } = await sendRestoreCheck();
+    res.status(202).json({ data: { jobId, queued, startAfter } });
   }));
 
   return router;

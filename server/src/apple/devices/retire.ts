@@ -11,6 +11,7 @@ import { realtime } from '../realtime';
 import { deviceEvents } from './events';
 import { sendUnenrollCleanup } from './jobs';
 import { onUnenrolled } from './lifecycle';
+import { setRetirementWaker } from './retireWake';
 
 // =============================================================================
 // Verified retirement of a device (docs: integration-apple-edge §13.3, ENR-17):
@@ -22,6 +23,9 @@ import { onUnenrolled } from './lifecycle';
 //   1. removal of management  the RemoveProfile of the action ends (its target
 //                             final), the device checked out, or 24 hours
 //                             passed: the step waits by sending itself later
+//                             (pollDelaySeconds: 1, then 5, then 15 minutes),
+//                             woken at once by the CheckOut or the final
+//                             result of the RemoveProfile (wakeRetirement)
 //   2. licences               the device licences of Apps and Books
 //                             disassociated (releaseDeviceLicenses)
 //   3. release                appleEdge.releaseEnrollment (certificates revoked,
@@ -63,8 +67,20 @@ type RetireJob = z.infer<typeof RetirePayload>;
 
 /** Step 1 waits at most this long for the RemoveProfile (then the release goes on). */
 export const REMOVE_WAIT_MS = 24 * 3_600_000;
-/** Step 1 looks again this often. */
+/** Step 1 looks again at most this rarely (the ceiling of pollDelaySeconds). */
 export const REMOVE_POLL_SECONDS = 15 * 60;
+
+/**
+ * The delay before step 1 looks again, from the time it has waited so far (finding INT-INTC-R6): every minute for the
+ * first 15 minutes (most devices answer the RemoveProfile, or check out, within them), every 5 minutes until 2 hours,
+ * then every REMOVE_POLL_SECONDS. The CheckOut and the final result of the RemoveProfile also wake the step at once
+ * (wakeRetirement): this is the fallback when no event comes. Pure (unit tests).
+ */
+export function pollDelaySeconds(waitedMs: number): number {
+  const waited = Number.isFinite(waitedMs) ? Math.max(0, waitedMs) : Number.POSITIVE_INFINITY;
+  const delay = waited < 15 * 60_000 ? 60 : waited < 2 * 3_600_000 ? 5 * 60 : REMOVE_POLL_SECONDS;
+  return Math.min(delay, REMOVE_POLL_SECONDS);
+}
 
 export const RETIRE_EVENT_KINDS = ['retire_requested', 'retire_management_removed', 'retire_licenses_released', 'retire_released', 'retired',
   'retire_manual_apple_business', 'retire_manual_activation_lock'] as const;
@@ -95,9 +111,28 @@ export async function startRetirementInTx(trx: Knex.Transaction, tenantId: numbe
   }
 }
 
-async function next(ctx: JobContext<RetireJob>, step: number, round = 0, startAfter?: number): Promise<void> {
+/** Sends the next step (or the next round of step 1); answers its id (deterministic: a second send is a no-op). */
+async function next(ctx: JobContext<RetireJob>, step: number, round = 0, startAfter?: number): Promise<string> {
   const p: RetireJob = { ...ctx.payload, step, round };
-  await handle().send(p, { id: stepId(p), tenantId: p.tenantId, ...(startAfter ? { startAfter } : {}) });
+  const id = stepId(p);
+  await handle().send(p, { id, tenantId: p.tenantId, ...(startAfter ? { startAfter } : {}) });
+  return id;
+}
+
+/** Has step 1 something to go on with (the device checked out, or the RemoveProfile of the action ended)? */
+const removalEnded = (f: Pick<Facts, 'state' | 'target'>): boolean => f.state === 'unenrolled' || (!!f.target && isFinalTargetState(f.target));
+
+/**
+ * Wakes the waiting step 1 of the retirements of a device (finding INT-INTC-R6): its pending job is made due now,
+ * so the step looks again at once instead of at its next round. Called after the commit of the outbox batch that
+ * applied the device's CheckOut or the final result of a RemoveProfile (handlers.mdm.ts), never inside it. The job
+ * reads the facts again and, the management removed, goes on to step 2 (the step ids keep a step from being sent
+ * twice); a cancelled retirement stops as before. A device with no retirement under way: one bounded read of the
+ * queue, nothing changed. Answers the ids of the jobs made due.
+ */
+export async function wakeRetirement(tenantId: number, deviceId: number): Promise<string[]> {
+  if (!retireJob) return [];
+  return retireJob.promote({ tenantId, data: { deviceId, step: 1 } });
 }
 
 interface Facts {
@@ -189,8 +224,15 @@ async function retire(ctx: JobContext<RetireJob>): Promise<JobResult> {
       const ended = f.state === 'unenrolled' ? 'checked_out' : f.target && isFinalTargetState(f.target) ? `command_${f.target}`
         : f.target === null ? 'no_command' : waited >= REMOVE_WAIT_MS ? 'timeout' : null;
       if (!ended) {
-        await next(ctx, 1, ctx.payload.round + 1, REMOVE_POLL_SECONDS);
-        return { output: { step, waiting: true } };
+        const delay = pollDelaySeconds(waited);
+        const again = await next(ctx, 1, ctx.payload.round + 1, delay);
+        // A CheckOut (or a result) committed after the read above may have woken nothing (this round was running, the
+        // next one not yet sent): read again now that it is sent, and make it due at once if the removal ended.
+        if (removalEnded(await factsOf(ctx))) {
+          await handle().promote({ id: again });
+          return { output: { step, waiting: true, delay: 0 } };
+        }
+        return { output: { step, waiting: true, delay } };
       }
       await mark(ctx, 'retire_management_removed', { outcome: ended });
       await next(ctx, 2);
@@ -296,4 +338,6 @@ export function registerRetireJob(): void {
     redrivable: false,
     handler: retire,
   });
+  // The outbox handlers wake the waiting step 1 through retireWake.ts (no import of this file: INT-INTC-R6).
+  setRetirementWaker(wakeRetirement);
 }

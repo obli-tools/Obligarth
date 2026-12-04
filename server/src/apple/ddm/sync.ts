@@ -1,4 +1,5 @@
 import type { Knex } from 'knex';
+import { afterCommit } from '../../db/afterCommit';
 import { logger } from '../../utils/logger';
 import { isFinalTargetState, type TargetFinalContext } from '../commands/targets';
 import type { ResultIngestContext } from '../commands/results';
@@ -118,13 +119,14 @@ export async function syncDevice(trx: Knex.Transaction, tenantId: number, device
     data: Buffer.from(syncTokensBody(set.declarationsToken, set.computedAt), 'utf8'),
   });
   if ('refused' in sent) {
-    ddmMetrics.syncCommand('refused');
+    afterCommit(trx, () => ddmMetrics.syncCommand('refused'));
     return { outcome: 'refused', set, refusal: REFUSAL_RE.test(sent.refused) ? sent.refused : 'refused' };
   }
   if (!UUID_RE.test(sent.commandId)) throw new Error('DDM sync sender: the command id is not a UUID');
   await trx('apple_declaration_sets').where({ tenant_id: tenantId, device_id: deviceId })
     .update({ sent_token: set.declarationsToken, sync_command_id: sent.commandId.toLowerCase() });
-  ddmMetrics.syncCommand('sent');
+  // Counted once the transaction commits: one played again after a deadlock (FIX-2) is never counted twice.
+  afterCommit(trx, () => ddmMetrics.syncCommand('sent'));
   return { outcome: 'sent', set, commandId: sent.commandId.toLowerCase() };
 }
 

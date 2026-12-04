@@ -237,13 +237,17 @@ export async function renewNonce(t: TenantFacts, sessionId: string, actor: DbAct
  * device yet (review of lot C1, INT-C1-R2): failed, with the code of the withdrawal; their nonce erased. An Authenticate
  * that occurred before the withdrawal still finds such a session (findSessionForAuthenticate); a later one does not.
  * The sessions of a profile: those of a link or an invitation only (an ADE session has no token). The ids ended.
+ * Locks (lot FIX, FIX-2): the sessions are locked in ascending id order (two withdrawals never cross), then each gives
+ * its link's use back (a session, then its link, as endSession). The outbox consumer locks sessions in the order of
+ * its events, not by id: a deadlock with it stays possible. The routes play their transaction again when they are
+ * the victim (retryOnDeadlock); the consumer plays its batch again when it is (jobs/outbox/consumer.ts).
  */
 export async function endWithdrawnSessions(trx: Knex.Transaction, tenantId: number,
   of: { tokenId: string } | { profileId: string }): Promise<string[]> {
   const q = trx('enrollment_sessions').where({ tenant_id: tenantId }).whereIn('state', OPEN_SESSION_STATES as unknown as string[]);
   if ('tokenId' in of) q.where({ token_id: of.tokenId });
   else q.where({ profile_id: of.profileId }).whereNotNull('token_id');
-  const ids = await q.orderBy('created_at').forUpdate().pluck('id') as string[];
+  const ids = await q.orderBy('id').forUpdate().pluck('id') as string[];
   const code = 'tokenId' in of ? 'link_revoked' : 'profile_withdrawn';
   const ended: string[] = [];
   for (const id of ids) if (await endSession(trx, tenantId, id, 'failed', code, OPEN_SESSION_STATES)) ended.push(id);

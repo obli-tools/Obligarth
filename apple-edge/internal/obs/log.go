@@ -108,6 +108,9 @@ func (l *Logger) Debug(kvs ...any) {
 	}
 }
 
+// Warn logs at the warn level.
+func (l *Logger) Warn(kvs ...any) { l.write("warn", kvs) }
+
 // Error logs at the error level.
 func (l *Logger) Error(kvs ...any) { l.write("error", kvs) }
 

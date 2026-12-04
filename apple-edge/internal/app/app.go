@@ -286,6 +286,13 @@ func StartWithOptions(ctx context.Context, cfg *config.Config, sec Secrets, logg
 				DialContext: (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext},
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		}}
+	if cfg.DDMResponseSignature == config.DDMResponseSigAcceptV1 {
+		// Review F100: an explicit escape hatch for a staggered deployment, logged once.
+		// The variable name is in "operation": a free-text message masks long identifiers.
+		logger.Warn("msg", "DDM relay: response signature policy accept-v1, a response signed in v1 alone is accepted; "+
+			"remove this setting once the brain is updated (v2 is required by default)",
+			"component", "ddm", "operation", "EDGE_DDM_RESPONSE_SIGNATURE")
+	}
 	core := nanomdm.New(nanoStore, nanomdm.WithLogger(logger.With("component", "nanomdm").Nano()), nanomdm.WithDeclarativeManagement(a.Relay))
 	auth := certauth.New(core, nanoStore, certauth.WithLogger(logger.With("component", "certauth").Nano()))
 	guard := mdm.NewGuard(auth, nanoStore, a.DB, a.Out, secrets, cfg.CrossTenantPolicy, logger, a.Metrics, cfg.DBMaxConns)
@@ -456,6 +463,14 @@ func (a *App) startJobs(ctx context.Context, hub *store.Hub, registryNotes <-cha
 	})
 	a.every(ctx, "limiter-sweep", LimiterSweepPeriod, func(context.Context) error {
 		a.Surface.SweepLimiters()
+		// Per-tenant state of the push path (lot FIX, AE-B0-R3): idle tenant
+		// queues, and the topics no tenant of the loaded registry owns.
+		if a.Push != nil {
+			a.Push.Sweep()
+		}
+		if a.APNs != nil && a.Registry != nil && a.Registry.Loaded() {
+			a.APNs.Prune(func(topic string) bool { return a.Registry.ByTopic(topic) != nil })
+		}
 		return nil
 	})
 	if !opt.DisableAlertJobs {

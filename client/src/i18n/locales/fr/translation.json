@@ -2916,6 +2916,14 @@
           "title": "Jeton de contenu utilisé ailleurs",
           "message": "Le jeton de contenu {{label}} est utilisé par un autre MDM."
         },
+        "location_in_use": {
+          "title": "Site Apple Business déjà relié",
+          "message": "Le site Apple Business du jeton de contenu {{label}} est déjà relié à une autre organisation de cette plateforme."
+        },
+        "location_conflict": {
+          "title": "Site Apple Business revendiqué deux fois",
+          "message": "Le tenant n°{{tenantId}} a relié un jeton de contenu du site {{locationName}}, déjà relié à un autre tenant de cette instance."
+        },
         "token_invalid": {
           "title": "Jeton de contenu invalide",
           "message": "Le jeton de contenu {{label}} n'est plus valide : importez-en un nouveau."
@@ -3025,6 +3033,12 @@
         "tenant_load_failed": {
           "title": "Tenant non chargé par le service des appareils",
           "message": "apple-edge n'a pas réussi à charger le tenant {{tenantName}} : ses appareils sont refusés."
+        }
+      },
+      "outbox": {
+        "reader_membership": {
+          "title": "Outbox du service des appareils lisible par le rôle d'exécution",
+          "message": "Le rôle d'exécution du cerveau peut lire l'outbox d'apple-edge de tous les tenants (membre d'apple_edge_outbox_reader, ou droit direct sur apple_edge.outbox). Réglez EDGE_OUTBOX_READER_GRANTEE=obligarth_owner pour apple-edge, puis lancez apple-edge migrate up."
         }
       },
       "edge": {
@@ -3406,6 +3420,7 @@
         "fileChosen": "Fichier choisi",
         "imported": "Jeton de contenu connecté",
         "importedForeign": "Jeton de contenu connecté, mais un autre MDM l’utilise : reprenez-le pour gérer ses licences ici.",
+        "importedLocationInUse": "Jeton de contenu relié, mais son site Apple Business est déjà relié à une autre organisation de cette plateforme : ses licences ne sont pas gérées ici.",
         "expires": "Expiration du jeton",
         "lastSync": "Dernière synchronisation",
         "licences": "Licences",
@@ -3415,6 +3430,7 @@
         "notificationsOk": "Reçues",
         "notificationsNone": "Pas encore reçues",
         "foreignHelp": "Un autre MDM utilise ce jeton de contenu. Le reprendre déplace ici la gestion des licences de ce site : cet MDM ne pourra plus les installer.",
+        "locationInUse": "Le site Apple Business de ce jeton est déjà relié à une autre organisation de cette plateforme. Ses licences restent gérées là-bas ; ne reprenez le jeton que si ce site passe vraiment à cette organisation.",
         "invalidHelp": "Apple n’accepte plus ce jeton de contenu : téléchargez-en un nouveau dans Apple Business et remplacez-le.",
         "expiredHelp": "Ce jeton de contenu est échu : téléchargez-en un nouveau dans Apple Business et remplacez-le.",
         "lastError": "Dernière erreur : {{code}}",
@@ -3753,6 +3769,7 @@
       "attempts_exhausted": "Toutes les tentatives de livraison ont échoué",
       "drift": "L'appareil n'a plus la version attendue : relivré",
       "drift_absent": "Absent de l'appareil : relivré",
+      "handed_to_declaration": "Désormais livrée par la déclaration d'app gérée",
       "not_reported": "L'appareil ne l'a pas encore rapporté",
       "compile_identifier": "Son identifiant est trop long pour être livré",
       "compile_raw_profile": "Le profil importé ne peut pas être livré",
@@ -6156,7 +6173,13 @@
       "jobs": "Tâches de fond",
       "vault": "Coffre",
       "metrics": "Écouteur des métriques",
-      "memory": "Mémoire (RSS)"
+      "memory": "Mémoire (RSS)",
+      "outboxReader": "Outbox d'apple-edge",
+      "outboxReaderStates": {
+        "isolated": "Fonctions seulement",
+        "exposed": "Lisible par le rôle d'exécution",
+        "unknown": "Non vérifiée"
+      }
     },
     "signing": {
       "title": "Profils signés (Apple)",
