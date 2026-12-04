@@ -182,6 +182,7 @@ export function registerMdmModule(): void {
     { name: 'policy.updated', criticality: 'standard', label: 'Policy renamed or described' },
     { name: 'policy.draft_discarded', criticality: 'standard', label: 'Policy draft discarded' },
     { name: 'policy.raw_profile_imported', criticality: 'standard', label: 'Configuration profile imported into a policy draft' },
+    { name: 'policy.raw_profile_converted', criticality: 'standard', label: 'Imported configuration profile converted into typed items' },
     { name: 'policy.rejected', criticality: 'protective', label: 'Policy version rejected' },
     { name: 'app.created', criticality: 'standard', label: 'App added to the catalog' },
     { name: 'app.updated', criticality: 'standard', label: 'App of the catalog updated' },

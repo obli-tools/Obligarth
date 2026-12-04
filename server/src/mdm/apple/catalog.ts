@@ -1,8 +1,8 @@
 import {
   RAW_PROFILE_TYPE, SETTING_TYPE_PREFIX, type AppleSchemaCatalog, type MergeDescriptor, type SchemaEntry, type SchemaKey,
 } from '@obligarth/shared';
-import { APPLE_OVERLAY, MVP_TYPES, type TypeOverlay } from './overlay';
-import { APPLE_MVP_CATALOG } from './schema/appleMvpCatalog';
+import { APPLE_OVERLAY, OFFERED_TYPES, type TypeOverlay } from './overlay';
+import { APPLE_CATALOG } from './schema/appleCatalog.generated';
 
 // =============================================================================
 // The current catalog of the Apple schemas, as the resolver, the validation
@@ -27,8 +27,8 @@ export interface AppleCatalogView {
   overlay(type: string): TypeOverlay;
   /** How the type resolves; null for an unknown type. */
   descriptor(type: string): MergeDescriptor | null;
-  /** Offered at the MVP: a type of the pilot, or a Settings item not disabled (never the raw profile, which only
-   *  its import route produces). */
+  /** Offered: a type of OFFERED_TYPES, or a Settings item not disabled (never the raw profile, which only its import
+   *  route produces; never a macOS-only type nor an asset, which OFFERED_TYPES does not hold). */
   enabled(type: string): boolean;
   /** The purpose of the secret a key holds (dotted schema path), null when the key holds no secret. */
   secretPurpose(type: string, path: string): string | null;
@@ -79,7 +79,7 @@ export function buildCatalogView(catalog: AppleSchemaCatalog, overlays: Record<s
     },
     enabled(type) {
       if (type === RAW_PROFILE_TYPE || !own(catalog.entries, type) || overlayOf(type).disabled) return false;
-      return MVP_TYPES.has(type) || type.startsWith(SETTING_TYPE_PREFIX);
+      return OFFERED_TYPES.has(type) || type.startsWith(SETTING_TYPE_PREFIX);
     },
     secretPurpose(type, path) {
       return own(overlayOf(type).secretKeys, path) ?? null;
@@ -100,8 +100,9 @@ export function buildCatalogView(catalog: AppleSchemaCatalog, overlays: Record<s
 
 let current: AppleCatalogView | null = null;
 
-/** The current catalog (the one shipped with the server). */
+/** The current catalog (the one shipped with the server, generated: appleCatalog.generated.ts). Apple's help texts are
+ *  in their own module (appleCatalogHelp.generated.ts), never loaded here nor by the resolver. */
 export function appleCatalog(): AppleCatalogView {
-  if (!current) current = buildCatalogView(APPLE_MVP_CATALOG);
+  if (!current) current = buildCatalogView(APPLE_CATALOG);
   return current;
 }

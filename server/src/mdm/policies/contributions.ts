@@ -9,6 +9,9 @@ import { canonicalJson } from '../../audit/canonical';
 import type { AppleCatalogView } from '../apple/catalog';
 import { androidContributions } from '../android/contributions';
 import { legacyAgentContributions } from '../legacyAgent/contributions';
+import { payloadRefsOf, type PayloadCompanion } from './payloadRefs';
+
+export { payloadRefsOf, type PayloadCompanion };
 
 // =============================================================================
 // What a resource brings to the resolution (docs: modele-donnees-mdm §7.3,
@@ -18,7 +21,18 @@ import { legacyAgentContributions } from '../legacyAgent/contributions';
 // (variables, assets). Computed once per published version (immutable), never
 // per device. A secret stays a reference and a variable a template: the hash
 // never derives from a secret nor from a device's value.
+// A value that references other items of the version ({"$payloadRef"}, lot
+// P0-2, tranche T8) carries them as companions, copied from the same version
+// (never from another policy): they are delivered in the same profile, and its
+// hash covers them (a PKCS #12 changed changes the hash of every payload that
+// references it). The hash of a value without a reference is the hash of the
+// value alone, as before: no artifact is delivered again for it. A PKCS #12 an
+// item of the version references contributes nothing of its own (D-P02-6: no
+// second copy of its private key); a root or a PKCS #1 still does.
 // =============================================================================
+
+/** The types an item referenced by another item of the version no longer contributes alone (D-P02-6). */
+const EMBEDDED_ONLY_TYPES: ReadonlySet<string> = new Set(['com.apple.security.pkcs12']);
 
 export interface Contribution {
   settingKey: string;
@@ -43,6 +57,9 @@ export interface Contribution {
   variables: AgentTemplateVariable[];
   /** A declaration key referencing an asset (refused at the MVP). */
   requiresAsset: boolean;
+  /** The items of the version the value references ($payloadRef), sorted by ref; absent when it references none.
+   *  Read by the compilation only, like the value. */
+  companions?: PayloadCompanion[];
   /** Apps: the identifier and the options of the assignment. */
   app?: { identifier: string; config: boolean; takeOver: boolean; supportedPlatforms: string[]; storeId: string | null };
 }
@@ -66,7 +83,18 @@ function usesAsset(entry: SchemaEntry | undefined, key: string | null, value: un
 export function policyContributions(content: PolicyContentV1, catalog: AppleCatalogView, policyUuid: string): Contribution[] {
   const out: Contribution[] = [];
   const seen = new Set<string>();
-  for (const item of content.sections?.apple?.items ?? []) {
+  const appleItems = content.sections?.apple?.items ?? [];
+  // The items of the version by id (the targets of the references), and those an item references.
+  const byId = new Map<string, (typeof appleItems)[number]>();
+  for (const item of appleItems) if (typeof item.id === 'string' && !item.remove) byId.set(item.id.toLowerCase(), item);
+  const referenced = new Set<string>();
+  for (const item of appleItems) if (!item.remove) payloadRefsOf(item.values, referenced);
+  const companionsOf = (value: unknown): PayloadCompanion[] => [...payloadRefsOf(value)].sort().flatMap((ref) => {
+    const target = byId.get(ref);
+    return target ? [{ ref, type: target.type, values: target.values ?? {} }] : [];   // the validation refuses a dangling one
+  });
+  for (const item of appleItems) {
+    if (EMBEDDED_ONLY_TYPES.has(item.type) && typeof item.id === 'string' && referenced.has(item.id.toLowerCase())) continue;
     const d: MergeDescriptor = catalog.descriptor(item.type) ?? { kind: 'profile_payload', merge: 'atomic' };
     const keys = settingKeysOf(item, d);
     if ('error' in keys) continue;   // refused at the validation; a version never holds one
@@ -75,6 +103,9 @@ export function policyContributions(content: PolicyContentV1, catalog: AppleCata
       if (seen.has(part.settingKey)) continue;
       seen.add(part.settingKey);
       const art = artifactOf(item.type, d, part.instance, { policyUuid, itemId: item.id });
+      const companions = part.remove || part.value === undefined ? [] : companionsOf(part.value);
+      const variables = part.remove ? [] : variablesOf(part.value);
+      for (const c of companions) for (const v of variablesOf(c.values)) if (!variables.includes(v)) variables.push(v);
       out.push({
         settingKey: part.settingKey,
         type: item.type,
@@ -82,10 +113,13 @@ export function policyContributions(content: PolicyContentV1, catalog: AppleCata
         key: part.key,
         instance: part.instance,
         artifactKey: `${art.channel}:${art.identifier}`,
-        valueHash: part.remove ? REMOVED_HASH : valueHashOf(part.value),
+        // With companions, the hash covers them; without, it is the value's alone (the hash of every value published
+        // before the references, so nothing is delivered again).
+        valueHash: part.remove ? REMOVED_HASH : companions.length ? valueHashOf({ value: part.value, companions }) : valueHashOf(part.value),
         ...(part.remove || part.value === undefined ? {} : { value: part.value }),
+        ...(companions.length ? { companions } : {}),
         removed: part.remove,
-        variables: part.remove ? [] : variablesOf(part.value),
+        variables,
         requiresAsset: part.remove ? false : usesAsset(entry, part.key, part.value),
       });
     }

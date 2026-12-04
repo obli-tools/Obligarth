@@ -9,7 +9,10 @@ import type { SourceScope } from './effective';
 /** cumulative: the thresholds are reached by this change together with those written without a second approver in
  *  the tenant over the last hour (PUBLISH_APPROVAL_THRESHOLDS.cumulativeWindowMinutes). */
 /** wipe_settings: an Android setting that can wipe a device is added, removed or changed (android-amapi §22.4). */
-export type ImpactApprovalReason = 'devices_threshold' | 'fleet_share' | 'removal_threshold' | 'restriction' | 'cumulative' | 'wipe_settings';
+/** network_critical: a global HTTP proxy, or an encrypted DNS the user cannot turn off (ProhibitDisablement), is added
+ *  or changed (lot P0-2, tranche T7; D-P02-9): in `thresholds` for information only, never an approval. */
+export type ImpactApprovalReason = 'devices_threshold' | 'fleet_share' | 'removal_threshold' | 'restriction' | 'cumulative' | 'wipe_settings'
+  | 'network_critical';
 
 export interface PolicyConflict {
   settingKey: string;

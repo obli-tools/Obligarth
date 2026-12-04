@@ -23,7 +23,13 @@ export interface AppleAppOptions {
   takeOver: boolean;
   /** Managed app configuration (APP-03): plist-compatible values, variables allowed, no secret at the MVP. */
   config?: Record<string, JsonValue>;
+  /** Per-app VPN (lot P0-2, tranche T7): the VPNUUID of a com.apple.vpn.managed.applayer payload of the tenant's
+   *  policies, given to the app as Attributes.VPNUUID. Absent: no per-app VPN (the compiled body does not change). */
+  vpnUuid?: string;
 }
+
+/** The longest per-app VPN identifier (AppleAppOptions.vpnUuid). */
+export const APPLE_APP_VPN_UUID_MAX = 128;
 
 export const APPLE_APP_OPTION_DEFAULTS: Readonly<AppleAppOptions> = Object.freeze({
   install: 'required', removable: false, removeOnUnenroll: true, preventBackup: false, takeOver: false,

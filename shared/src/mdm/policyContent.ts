@@ -177,6 +177,9 @@ export const POLICY_VALIDATION_CODES = [
   'too_many_app_configs', 'too_many_entries',
   // Required apps of the bridge agent: their bound, a package missing from the tenant's store, one not confirmed (F028).
   'too_many_required_apps', 'package_not_found', 'package_not_confirmed',
+  // References between the payloads of a version (lot P0-2, tranche T8: {"$payloadRef": "<item id>"}): the item is not in
+  // the version (or is a tombstone), its type is not one the key accepts, the key takes no reference.
+  'payload_ref_unknown', 'payload_ref_type', 'payload_ref_not_allowed',
 ] as const;
 export type PolicyValidationCode = typeof POLICY_VALIDATION_CODES[number];
 

@@ -1,7 +1,7 @@
 import type { Knex } from 'knex';
 import { z } from 'zod';
 import {
-  APPLE_APP_KINDS_MVP, APPLE_APP_OPTION_DEFAULTS, MASTER_TENANT_ID, appArtifactKey, isSecretRef,
+  APPLE_APP_KINDS_MVP, APPLE_APP_OPTION_DEFAULTS, APPLE_APP_VPN_UUID_MAX, MASTER_TENANT_ID, appArtifactKey, isSecretRef,
   type AppCatalogEntry, type AppDetail, type AppleAppOptions, type JsonValue,
 } from '@obligarth/shared';
 import { AppError } from '../../middleware/errorHandler';
@@ -64,6 +64,12 @@ export const AppleAppOptionsSchema = z.object({
   preventBackup: z.boolean().default(APPLE_APP_OPTION_DEFAULTS.preventBackup),
   takeOver: z.boolean().default(APPLE_APP_OPTION_DEFAULTS.takeOver),
   config: z.record(z.string(), z.unknown()).optional(),
+  // Per-app VPN (lot P0-2, tranche T7): a plain identifier, no control character, never a variable.
+  vpnUuid: z.string().min(1).max(APPLE_APP_VPN_UUID_MAX)
+    // eslint-disable-next-line no-control-regex
+    .refine((v) => !/[\u0000-\u001f\u007f]/.test(v), 'vpnUuid: control character')
+    .refine((v) => !v.includes('{{'), 'vpnUuid: no variable')
+    .optional(),
 }).strict();
 
 /** The options of an app assignment, validated, defaults filled (what assignments.options stores). */
@@ -86,6 +92,8 @@ export function normalizeAppOptions(raw: unknown): AppleAppOptions & Record<stri
     install: o.install, removable: o.removable, removeOnUnenroll: o.removeOnUnenroll, preventBackup: o.preventBackup, takeOver: o.takeOver,
   };
   if (o.config !== undefined && Object.keys(o.config).length > 0) out.config = o.config as Record<string, JsonValue>;
+  // Kept only when given: the options (and so the compiled body and its hash) of an app without a per-app VPN do not change.
+  if (o.vpnUuid !== undefined) out.vpnUuid = o.vpnUuid;
   return out as AppleAppOptions & Record<string, JsonValue>;
 }
 

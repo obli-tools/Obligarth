@@ -8,7 +8,7 @@ import { requestTenantResolution } from '../policies/triggers';
 import { ANDROID_COMPILER_VERSION } from '../android/compile';
 import { appleCatalog } from './catalog';
 import { COMPILER_VERSION } from './compile';
-import { APPLE_OVERLAY, MVP_TYPES } from './overlay';
+import { APPLE_OVERLAY, OFFERED_TYPES } from './overlay';
 
 // =============================================================================
 // A new catalog, overlay or compiler resolves every tenant again (docs:
@@ -31,7 +31,10 @@ const ACTOR = { type: 'job' as const, name: 'mdm.catalog-release' };
 /** The fingerprint of what the resolution and the compilation depend on, apart from the policies themselves. */
 export function catalogFingerprint(): string {
   return createHash('sha256').update(canonicalJson({
-    commit: appleCatalog().release.commit, overlay: APPLE_OVERLAY, mvp: [...MVP_TYPES].sort(), compiler: COMPILER_VERSION,
+    commit: appleCatalog().release.commit, overlay: APPLE_OVERLAY,
+    // The offered types keep the field name 'mvp' (they were the MVP's types): while they stay the same, so does the
+    // fingerprint, and a new server that only ships a larger catalog of the same commit resolves nothing again (P0-2 T1).
+    mvp: [...OFFERED_TYPES].sort(), compiler: COMPILER_VERSION,
     // The Android compiler (mdm/android/compile.ts): a new form of the compiled policy resolves every tenant again.
     // This only requests the resolution: the hash of the artifact amapi:policy (android/policies/channel.ts) does not
     // carry the version yet, so no device is pushed its policy again by this alone (review A1, F009).

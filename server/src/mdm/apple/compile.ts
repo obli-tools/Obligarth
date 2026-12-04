@@ -3,6 +3,7 @@ import {
   type ArtifactChannel, type JsonValue,
 } from '@obligarth/shared';
 import { canonicalize, sha256Hex } from '../../apple/ddm/canonical';
+import { payloadRefsOf, type PayloadCompanion } from '../policies/payloadRefs';
 import type { ResolvedSetting } from '../policies/resolver';
 import type { AppleCatalogView } from './catalog';
 
@@ -14,7 +15,8 @@ import type { AppleCatalogView } from './catalog';
 //   ddm      { Type, Identifier, Payload }                     a declaration
 //   profile  { PayloadIdentifier, PayloadDisplayName,
 //              PayloadOrganization, PayloadContent: [
-//                { PayloadType, values } ] }                    a profile
+//                { PayloadType, values },
+//                { PayloadType, ref, values }... ] }            a profile
 //   setting  { Item, values }                                  a Settings item
 // The secret references and the variables stay in the body: the secret and the
 // value proper to a device exist at rendering only (render.ts). An artifact is
@@ -26,6 +28,14 @@ import type { AppleCatalogView } from './catalog';
 // again here). What cannot be delivered as compiled is returned with its
 // problems (a required key no policy brings, an identifier out of bounds): the
 // artifact is then recorded in error, never sent.
+// A profile whose values reference other items of the version ($payloadRef,
+// lot P0-2, tranche T8) carries them after its own payload, each with its ref
+// (the item id), sorted by ref: the companions the resolution passed on. The
+// rendering gives each its PayloadUUID and puts it in place of the markers.
+// Their secrets count (secretRefs, encrypt). A profile without a reference
+// keeps the body it had before (one payload): the same hash, no delivery.
+// A reference has no place in a declaration nor in a Settings item
+// (compile:payload_ref).
 // An app (apple:app[<identifier>], section 8.3, lot C4) is one artifact of its
 // own: 'app:<identifier>' (the command InstallApplication: iTunesStoreID,
 // ManagementFlags, Attributes, PurchaseMethod 1, the licence's kind, the managed
@@ -38,7 +48,7 @@ import type { AppleCatalogView } from './catalog';
 // =============================================================================
 
 /** Bumped when the form of the compiled bodies changes: every tenant is then resolved again (catalogRelease.ts). */
-export const COMPILER_VERSION = 1;
+export const COMPILER_VERSION = 2;
 
 export interface CompiledArtifact {
   artifactKey: string;
@@ -126,6 +136,16 @@ export function compileApple(effective: ResolvedSetting[], catalog: AppleCatalog
       Object.assign(values, asObject(first.value));
     }
 
+    // The companions of the settings (the items their values reference), each once, sorted by ref.
+    const companionsByRef = new Map<string, PayloadCompanion>();
+    for (const s of settings) for (const c of s.companions ?? []) if (!companionsByRef.has(c.ref)) companionsByRef.set(c.ref, c);
+    const companions = [...companionsByRef.values()].sort((a, b) => (a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : 0));
+    const refs = payloadRefsOf(values);
+    if (refs.size > 0 || companions.length > 0) {
+      // Only a profile (not raw) embeds the payloads it references, and every marker must name one of them.
+      if (channel !== 'profile' || type === RAW_PROFILE_TYPE || [...refs].some((r) => !companionsByRef.has(r))) problems.push('compile:payload_ref');
+    }
+
     let body: Record<string, JsonValue>;
     let valuesPart: JsonValue = values;
     if (channel === 'ddm') {
@@ -145,9 +165,12 @@ export function compileApple(effective: ResolvedSetting[], catalog: AppleCatalog
         PayloadOrganization: options.organization, PayloadContent: content,
       };
     } else if (channel === 'profile') {
+      const content: JsonValue[] = [{ PayloadType: type, values },
+        ...companions.map((c) => ({ PayloadType: c.type, ref: c.ref, values: c.values }))];
+      if (companions.length) valuesPart = content;      // the companions' secrets and variables count
       body = {
         PayloadIdentifier: identifier, PayloadDisplayName: entry?.title ?? type, PayloadOrganization: options.organization,
-        PayloadContent: [{ PayloadType: type, values }],
+        PayloadContent: content,
       };
     } else if (channel === 'setting') {
       body = { Item: type.startsWith(SETTING_TYPE_PREFIX) ? type.slice(SETTING_TYPE_PREFIX.length) : type, values };
@@ -191,6 +214,9 @@ export function compileApp(s: ResolvedSetting, options: CompileOptions): Compile
   const preventBackup = bool(o.preventBackup, APPLE_APP_OPTION_DEFAULTS.preventBackup);
   const takeOver = !userEnrollment && bool(o.takeOver, APPLE_APP_OPTION_DEFAULTS.takeOver);
   const config = o.config && typeof o.config === 'object' && !Array.isArray(o.config) ? o.config as Record<string, JsonValue> : null;
+  // Per-app VPN (lot P0-2, tranche T7): Attributes.VPNUUID only when the options name one, so the body (and the hash) of
+  // an app without it stays the same.
+  const vpnUuid = typeof o.vpnUuid === 'string' && o.vpnUuid ? o.vpnUuid : null;
   const storeId = s.app?.storeId ?? null;
   const problems: string[] = [];
   if (!storeId || !/^[0-9]{1,20}$/.test(storeId)) problems.push('compile:store_id');
@@ -202,7 +228,7 @@ export function compileApp(s: ResolvedSetting, options: CompileOptions): Compile
     artifactType = APP_ARTIFACT_TYPE;
     body = {
       Identifier: appId, iTunesStoreID: storeId && /^[0-9]{1,15}$/.test(storeId) ? Number(storeId) : 0,
-      ManagementFlags: (removeOnUnenroll ? 1 : 0) | (preventBackup ? 4 : 0), Attributes: { Removable: removable }, PurchaseMethod: 1,
+      ManagementFlags: (removeOnUnenroll ? 1 : 0) | (preventBackup ? 4 : 0), Attributes: { Removable: removable, ...(vpnUuid ? { VPNUUID: vpnUuid } : {}) }, PurchaseMethod: 1,
       LicenseAssignment: license, ...(takeOver ? { ChangeManagementState: 'Managed' } : {}), ...(config ? { Configuration: config } : {}),
     };
     if (!identifierFits('app', identifier) || identifier !== appId) problems.push('compile:identifier');
@@ -212,7 +238,7 @@ export function compileApp(s: ResolvedSetting, options: CompileOptions): Compile
       Type: APP_MANAGED_DECLARATION, Identifier: identifier,
       Payload: {
         AppStoreID: storeId ?? '', InstallBehavior: { Install: 'Required', License: { Assignment: license === 'user' ? 'User' : 'Device' } },
-        IncludeInBackup: !preventBackup, Attributes: { Hideable: false, Lockable: false },
+        IncludeInBackup: !preventBackup, Attributes: { Hideable: false, Lockable: false, ...(vpnUuid ? { VPNUUID: vpnUuid } : {}) },
       },
     };
     if (!identifierFits('ddm', identifier)) problems.push('compile:identifier');

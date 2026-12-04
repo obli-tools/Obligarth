@@ -1,9 +1,9 @@
 import {
   POLICY_CONTENT_FORMAT, POLICY_MAX_CONTENT_BYTES, POLICY_MAX_ITEMS, POLICY_MAX_SECRET_VALUE_LENGTH, POLICY_VALIDATION_CODES, RAW_PROFILE_TYPE,
-  SETTING_KEY_MAX, artifactOf, identifierFits, isSecretRef, isSecretValue, looksLikeSecretMarker, settingKeysOf, subkeyNamed,
-  typedValueKind, variablesInString,
+  SETTING_KEY_MAX, artifactOf, base64Bytes, identifierFits, isSecretRef, isSecretValue, keysFor, looksLikeSecretMarker, settingKeysOf, subkeyNamed,
+  PAYLOAD_REF_MARKER, isPayloadRef, pickVariant, typedValueKind, variablesInString,
   type AppleItem, type JsonValue, type PolicyContentV1, type PolicyValidationCode, type PolicyValidationIssue,
-  type PolicyVersionSummary, type SchemaFamily, type SchemaKey,
+  type PayloadRefSpec, type PolicyVersionSummary, type SchemaEntry, type SchemaFamily, type SchemaKey,
 } from '@obligarth/shared';
 import { canonicalJson } from '../../audit/canonical';
 import type { AppleCatalogView } from '../apple/catalog';
@@ -21,8 +21,9 @@ import {
 //     unique item ids;
 //   - a type of the catalog offered at the MVP (the raw profile only from its
 //     import route, or kept as the draft already holds it), values conforming
-//     to its schema (types, enumerations, bounds, required keys), unknown keys
-//     refused;
+//     to its schema (types, enumerations, bounds, number of elements of an
+//     array, required keys; the keys of the variant the values match), unknown
+//     keys refused;
 //   - a tombstone only on a collection or atomic type, never with values;
 //     two items never produce the same setting key; an artifact identifier
 //     too long is refused here, never at the compilation;
@@ -31,7 +32,12 @@ import {
 //   - a secret key of the overlay holds a reference {"$secret": "<uuid>"} (or,
 //     when a draft is saved, a value {"$secretValue": "…"} the server moves to
 //     the vault before any storage) and nothing else; a reference elsewhere is
-//     refused; a declaration carries neither a secret nor an asset (MVP).
+//     refused; a declaration carries neither a secret nor an asset (MVP);
+//   - a reference to another item of the version ({"$payloadRef": "<item id>"};
+//     lot P0-2, tranche T8) only at a key of the overlay's payloadRefs (an
+//     array of them when the key takes many), to an item of the same version,
+//     not a tombstone, of a type the key accepts; such a key still takes the
+//     UUID typed in as text it took before (a payload installed otherwise).
 // Pure: the existence of the referenced secrets is checked by the caller,
 // which receives where they are.
 // =============================================================================
@@ -47,6 +53,10 @@ export interface ValidateOptions {
   /** Saving a draft: the raw profiles it already holds (item id → rawProfileFingerprint of the stored item) are
    *  accepted as they are, never changed nor added by the editor. */
   keptRawProfiles?: ReadonlyMap<string, string>;
+  /** The items of the policy's published version (item id → itemFingerprint): an item sent back unchanged keeps the
+   *  bounds it was published under. The element-count bounds of an array (repetition, from the catalog v2) are not
+   *  applied to it, so a version published before them is not refused for an item nobody touched. */
+  keptItems?: ReadonlyMap<string, string>;
   /** The Android section (lot AN-A2): the tenant's guards (domain of its enterprise, floor of
    *  maximumFailedPasswordsForWipe); absent: no domain bound, the default floor. */
   android?: AndroidValidationOptions;
@@ -57,6 +67,19 @@ export interface ValidateOptions {
 /** What identifies a stored raw profile item: the canonical JSON of the item (its note apart). */
 export function rawProfileFingerprint(item: Pick<AppleItem, 'id' | 'type' | 'values'>): string {
   return canonicalJson({ id: item.id, type: item.type, values: item.values ?? {} });
+}
+
+/** What identifies a stored item (any type): its id, type and values, its note apart. */
+export const itemFingerprint = rawProfileFingerprint;
+
+/** The items of a stored content, by item id (ValidateOptions.keptItems). */
+export function itemFingerprintsOf(content: PolicyContentV1 | null | undefined): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const item of content?.sections?.apple?.items ?? []) {
+    if (!item || typeof item.id !== 'string' || typeof item.type !== 'string') continue;
+    try { out.set(item.id.toLowerCase(), itemFingerprint(item)); } catch { /* a value JSON cannot hold: never matched */ }
+  }
+  return out;
 }
 
 /** The raw profiles of a stored content, by item id (ValidateOptions.keptRawProfiles). */
@@ -135,19 +158,29 @@ const templatedName = (name: string): boolean => name.includes('{{');
 
 /** The markers of the typed values: a well-formed one is a value (typedValueKind), never a dictionary; seen as the
  *  key of a dictionary, it is a malformed typed value. */
-const TYPED_MARKERS: ReadonlySet<string> = new Set(['$data', '$date', '$real', '$int']);
+const TYPED_MARKERS: ReadonlySet<string> = new Set(['$data', '$date', '$real', '$int', PAYLOAD_REF_MARKER]);
 
-/** The code a dictionary key is refused with, null when it is an ordinary name. */
+/** The code a dictionary key is refused with, null when it is an ordinary name. The marker of a reference is never
+ *  the name of a key: where a reference is allowed, a well-formed one is a value (checkValue). */
 function badKeyName(name: string): PolicyValidationCode | null {
   if (templatedName(name)) return 'unknown_variable';
+  if (name === PAYLOAD_REF_MARKER) return 'payload_ref_not_allowed';
   if (TYPED_MARKERS.has(name)) return 'type_mismatch';
   return null;
 }
+
+/** Does a value look like a reference to an item (a dictionary holding the marker, well-formed or not)? */
+const looksLikePayloadRef = (v: unknown): boolean =>
+  !!v && typeof v === 'object' && !Array.isArray(v) && Object.prototype.hasOwnProperty.call(v, PAYLOAD_REF_MARKER);
+
+/** A reference to an item of the version, where it is and what its key accepts (checked once every item is known). */
+interface PayloadRefSite { itemId: string; path: string; ref: string; spec: PayloadRefSpec }
 
 class Collector {
   readonly issues: PolicyValidationIssue[] = [];
   readonly secretValues: SecretValueSite[] = [];
   readonly secretRefs: SecretRefSite[] = [];
+  readonly payloadRefs: PayloadRefSite[] = [];
   variables = 0;
 
   add(itemId: string | null, path: string, code: PolicyValidationCode): void {
@@ -161,6 +194,8 @@ interface ValueCtx {
   itemId: string;
   type: string;
   family: SchemaFamily;
+  /** The item is the published one, unchanged (ValidateOptions.keptItems): the repetition bounds are not applied. */
+  kept?: boolean;
 }
 
 function inRangeList(list: JsonValue[] | undefined, v: unknown): boolean {
@@ -198,6 +233,7 @@ function checkValue(x: ValueCtx, key: SchemaKey, value: unknown, path: Array<str
   }
   if (looksLikeSecretMarker(value)) { x.c.add(x.itemId, at, 'secret_not_allowed'); return; }
   if (key.assetReference && x.family === 'declaration') { x.c.add(x.itemId, at, 'asset_not_supported'); return; }
+  if (checkPayloadRef(x, key, value, path, schemaPath, depth)) return;
 
   switch (key.type) {
     case 'string': {
@@ -232,12 +268,25 @@ function checkValue(x: ValueCtx, key: SchemaKey, value: unknown, path: Array<str
     case 'date':
       if (typedValueKind(value) !== 'date') x.c.add(x.itemId, at, 'type_mismatch');
       return;
-    case 'data':
-      if (typedValueKind(value) !== 'data') x.c.add(x.itemId, at, 'type_mismatch');
+    case 'data': {
+      if (typedValueKind(value) !== 'data') { x.c.add(x.itemId, at, 'type_mismatch'); return; }
+      // The largest value of the key (the overlay: the icon of a Web Clip, 64 KiB), on the decoded bytes.
+      const bounds = x.o.catalog.overlay(x.type).dataMaxBytes;
+      const name = schemaPath.join('.');
+      const max = bounds && Object.prototype.hasOwnProperty.call(bounds, name) ? bounds[name] : undefined;
+      if (max !== undefined && base64Bytes((value as { $data: string }).$data) > max) x.c.add(x.itemId, at, 'out_of_range');
       return;
+    }
     case 'array': {
       if (!Array.isArray(value)) { x.c.add(x.itemId, at, 'type_mismatch'); return; }
       const element = key.subkeys?.[0];
+      // The number of elements: Apple writes its bounds on the element (repetition of the subkey), the array's own
+      // when there is one.
+      const rep = key.repetition ?? element?.repetition;
+      if (rep && !x.kept && ((rep.min !== undefined && value.length < rep.min) || (rep.max !== undefined && value.length > rep.max))) {
+        x.c.add(x.itemId, at, 'out_of_range');
+        return;
+      }
       if (!element) return;
       value.forEach((v, i) => checkValue(x, element, v, [...path, i], [...schemaPath, element.name], depth + 1));
       return;
@@ -251,6 +300,47 @@ function checkValue(x: ValueCtx, key: SchemaKey, value: unknown, path: Array<str
     default:
       checkNoSecretInside(x, value, path, depth + 1);
   }
+}
+
+/** A reference to another item (lot P0-2, tranche T8), before the type of the key: true when the value was handled.
+ *  At a key of the overlay's payloadRefs, a marker (an array of markers, and of UUIDs typed in, when the key takes
+ *  many) is recorded for the check against the items of the version; the UUID typed in as text is left to the
+ *  schema. Anywhere else a marker is refused (payload_ref_not_allowed). */
+function checkPayloadRef(x: ValueCtx, key: SchemaKey, value: unknown, path: Array<string | number>, schemaPath: string[], depth: number): boolean {
+  const refs = x.o.catalog.overlay(x.type).payloadRefs;
+  const name = schemaPath.join('.');
+  const spec = refs && Object.prototype.hasOwnProperty.call(refs, name) ? refs[name] : undefined;
+  const at = pathText(path);
+  const record = (v: unknown, where: string): void => {
+    if (isPayloadRef(v)) x.c.payloadRefs.push({ itemId: x.itemId, path: where, ref: v.$payloadRef.toLowerCase(), spec: spec! });
+    else x.c.add(x.itemId, where, 'payload_ref_unknown');   // the marker without an item id
+  };
+  if (!spec) {
+    if (!looksLikePayloadRef(value)) return false;
+    x.c.add(x.itemId, at, 'payload_ref_not_allowed');
+    return true;
+  }
+  if (!spec.many) {
+    if (!looksLikePayloadRef(value)) return false;
+    record(value, at);
+    return true;
+  }
+  if (!Array.isArray(value) || !value.some(looksLikePayloadRef)) {
+    if (!looksLikePayloadRef(value)) return false;
+    x.c.add(x.itemId, at, 'type_mismatch');                 // one reference where the key takes an array of them
+    return true;
+  }
+  const element = key.type === 'array' ? key.subkeys?.[0] : undefined;
+  const rep = key.repetition ?? element?.repetition;
+  if (rep && !x.kept && ((rep.min !== undefined && value.length < rep.min) || (rep.max !== undefined && value.length > rep.max))) {
+    x.c.add(x.itemId, at, 'out_of_range');
+    return true;
+  }
+  value.forEach((v, i) => {
+    if (looksLikePayloadRef(v)) record(v, pathText([...path, i]));
+    else if (element) checkValue(x, element, v, [...path, i], [...schemaPath, element.name], depth + 1);
+  });
+  return true;
 }
 
 /** The keys of a dictionary (or of an item's values) against their schema. */
@@ -276,11 +366,49 @@ function checkDictionary(x: ValueCtx, subkeys: SchemaKey[] | undefined, obj: Rec
   }
 }
 
+/** The variants of a type (the Kerberos extension of the extensible single sign-on), beyond the keys of the variant
+ *  the values match (checkDictionary):
+ *  - values naming a variant by its first fixed value (ExtensionIdentifier) without all of its other fixed values are
+ *    neither the variant nor the type's own: each fixed value missing or different is out_of_range;
+ *  - values of the type's own keys whose enumerated discriminator (Type: Redirect) rules a variant out (it is
+ *    Credential) never hold, in a dictionary the type leaves open (ExtensionData: any key), a key only that variant
+ *    defines (a Kerberos key in a Redirect extension): unknown_key. A generic Credential extension keeps its free keys. */
+function checkVariants(x: ValueCtx, entry: SchemaEntry, values: Record<string, unknown>): void {
+  if (!entry.variants?.length) return;
+  const matched = pickVariant(entry, values as Record<string, JsonValue>);
+  const same = (a: unknown, b: unknown): boolean => a === b || JSON.stringify(a) === JSON.stringify(b);
+  for (const v of entry.variants) {
+    if (v === matched) continue;
+    const pairs = Object.entries(v.when);
+    if (!pairs.length) continue;
+    const [firstKey, firstValue] = pairs[0];
+    if (Object.prototype.hasOwnProperty.call(values, firstKey) && same(values[firstKey], firstValue)) {
+      for (const [k, w] of pairs.slice(1)) if (!same(values[k], w)) x.c.add(x.itemId, `values.${k}`, 'out_of_range');
+      continue;
+    }
+    if (matched) continue;
+    const ruledOut = pairs.some(([k, w]) => {
+      const base = entry.keys.find((b) => b.name === k);
+      return !!base?.rangelist?.length && Object.prototype.hasOwnProperty.call(values, k) && !same(values[k], w);
+    });
+    if (!ruledOut) continue;
+    for (const vk of v.keys) {
+      const base = entry.keys.find((b) => b.name === vk.name);
+      const open = base?.type === 'dictionary' && (base.subkeys ?? []).every((s) => s.name === 'ANY');
+      const dict = values[vk.name];
+      if (!open || vk.type !== 'dictionary' || !isPlainObject(dict)) continue;
+      const own = new Set((vk.subkeys ?? []).map((s) => s.name));
+      for (const k of Object.keys(dict)) if (own.has(k)) x.c.add(x.itemId, `values.${vk.name}.${k}`, 'unknown_key');
+    }
+  }
+}
+
 /** A value without a schema (type 'any', dictionary of unknown keys): no secret marker anywhere, no unknown
  *  variable, no variable in the name of a key, no number JSON cannot hold. */
 function checkNoSecretInside(x: ValueCtx, value: unknown, path: Array<string | number>, depth: number): void {
   if (depth > MAX_DEPTH) { x.c.add(x.itemId, pathText(path), 'invalid_item'); return; }
   if (looksLikeSecretMarker(value)) { x.c.add(x.itemId, pathText(path), 'secret_not_allowed'); return; }
+  if (looksLikePayloadRef(value)) { x.c.add(x.itemId, pathText(path), 'payload_ref_not_allowed'); return; }
   if (typeof value === 'string') {
     const vars = variablesInString(value);
     if (vars.unknown.length) x.c.add(x.itemId, pathText(path), 'unknown_variable');
@@ -343,6 +471,17 @@ function keptRawProfile(o: ValidateOptions, item: AppleItem): boolean {
   }
 }
 
+/** Is this item the one the policy's published version holds (same id, type and values)? */
+function keptItem(o: ValidateOptions, item: AppleItem): boolean {
+  const stored = o.keptItems?.get(item.id);
+  if (stored === undefined) return false;
+  try {
+    return itemFingerprint(item) === stored;
+  } catch {
+    return false;
+  }
+}
+
 /** Validates (and normalises) the content of a version. */
 export function validatePolicyContent(raw: unknown, o: ValidateOptions): ValidationOutcome {
   const c = new Collector();
@@ -386,6 +525,8 @@ export function validatePolicyContent(raw: unknown, o: ValidateOptions): Validat
   const items: AppleItem[] = [];
   const ids = new Set<string>();
   const settingKeys = new Map<string, string>();
+  // The items of the version a reference may name: their type, and whether they are tombstones.
+  const known = new Map<string, { type: string; remove: boolean }>();
   for (const [index, rawItem] of apple.items.entries()) {
     if (!isPlainObject(rawItem)) { c.add(null, `sections.apple.items.${index}`, 'invalid_item'); continue; }
     const itemId = typeof rawItem.id === 'string' && UUID_RE.test(rawItem.id) ? rawItem.id.toLowerCase() : null;
@@ -412,6 +553,7 @@ export function validatePolicyContent(raw: unknown, o: ValidateOptions): Validat
     if (rawItem.remove === true) item.remove = true;
     if (rawItem.values !== undefined) item.values = rawItem.values as Record<string, JsonValue>;
     if (rawItem.note !== undefined) item.note = rawItem.note as string;
+    known.set(itemId, { type, remove: item.remove === true });
     // A raw profile comes from its import route only; the editor sends back, unchanged, the ones the draft holds.
     if (isRaw ? !(o.allowRawProfiles || keptRawProfile(o, item)) : !o.catalog.enabled(type)) {
       c.add(itemId, 'type', 'type_disabled');
@@ -426,11 +568,17 @@ export function validatePolicyContent(raw: unknown, o: ValidateOptions): Validat
     }
     // The values against the schema (a tombstone has none).
     if (!item.remove) {
-      const x: ValueCtx = { c, o, itemId, type, family: entry.family };
+      const x: ValueCtx = { c, o, itemId, type, family: entry.family, kept: keptItem(o, item) };
       const values = (item.values ?? {}) as Record<string, unknown>;
       if (isRaw) checkRawProfile(x, values);
       // Keyed types resolve key by key: another policy may bring a required key, the compilation checks the result.
-      else checkDictionary(x, entry.keys, values, ['values'], [], 1, { required: d.merge !== 'keyed' });
+      // A type with variants (the Kerberos extension of the extensible single sign-on): the keys of the variant the
+      // values match, else the type's (the inherited keys are already merged by the generator). A deprecated key is
+      // never refused (a badge of the editor).
+      else {
+        checkDictionary(x, keysFor(entry, values as Record<string, JsonValue>), values, ['values'], [], 1, { required: d.merge !== 'keyed' });
+        checkVariants(x, entry, values);
+      }
     }
     for (const part of keys.parts) {
       const at = part.key !== null ? `values.${part.key}` : 'type';
@@ -446,6 +594,13 @@ export function validatePolicyContent(raw: unknown, o: ValidateOptions): Validat
     if (item.remove) summary.removals++;
     summary.types[type] = (summary.types[type] ?? 0) + 1;
     items.push(item);
+  }
+  // The references, once every item is known: an item of the same version (never another policy's), not a tombstone,
+  // of a type the key accepts.
+  for (const r of c.payloadRefs) {
+    const target = known.get(r.ref);
+    if (!target || target.remove) c.add(r.itemId, r.path, 'payload_ref_unknown');
+    else if (!r.spec.accepts.includes(target.type)) c.add(r.itemId, r.path, 'payload_ref_type');
   }
   content.sections.apple = { items };
   return done(c.issues.length ? null : content);

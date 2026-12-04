@@ -4,7 +4,7 @@ import { z } from 'zod';
 import {
   ASSIGNMENT_PRIORITY, POLICY_PUBLISH_REQUEST_TYPE,
   type AssignmentChange, type JsonValue, type PolicyContentV1, type PolicyImpact, type PolicyPublishKind, type PolicyValidationIssue,
-  type SubmitOutcome,
+  type AssignmentWarning, type SubmitOutcome,
 } from '@obligarth/shared';
 import { db } from '../../db';
 import { userActor } from '../../db/context';
@@ -39,6 +39,9 @@ import { androidContributions } from '../android/contributions';
 import { validateAndroidSection } from '../android/validate';
 import { legacyAgentContributions } from '../legacyAgent/contributions';
 import { validateLegacyAgentSection } from '../legacyAgent/validate';
+import { appleCatalog } from '../apple/catalog';
+import { networkCriticalChanged } from './networkCritical';
+import { knownVpnUuids } from './vpnUuids';
 import { checkAndroidAppAssignment, holdsSecretValue, sealAndroidAppOptions } from '../../android/apps/assignments';
 
 // =============================================================================
@@ -103,9 +106,18 @@ async function preview(req: Request, tenantId: number, change: ProposedChange): 
 
 /** The preview of the publication of a version (POST …/versions/:v/impact): nothing written. */
 export async function versionImpact(req: Request, tenantId: number, policyId: number, version: number): Promise<PolicyImpact> {
-  await policyService.policyRow(db, tenantId, policyId);
+  const policy = await policyService.policyRow(db, tenantId, policyId);
   const row = await policyService.versionRow(db, tenantId, policyId, version);
-  return preview(req, tenantId, { kind: 'version', policyId, versionId: Number(row.id) });
+  const impact = await preview(req, tenantId, { kind: 'version', policyId, versionId: Number(row.id) });
+  // The badge of a network-critical change (lot P0-2, tranche T7; D-P02-9), as the submission's check marks it
+  // (checkVersion): information only, the level and the approval of the publication do not change.
+  let content: PolicyContentV1 | null = null;
+  try { content = (typeof row.content === 'string' ? JSON.parse(row.content) : row.content) as PolicyContentV1; } catch { content = null; }
+  if (content && networkCriticalChanged(await publishedContent(db, tenantId, policyId), content, appleCatalog(), String(policy.uuid))) {
+    const t = impact.thresholds ?? [];
+    if (!t.includes('network_critical')) impact.thresholds = [...t, 'network_critical'];
+  }
+  return impact;
 }
 
 /**
@@ -180,9 +192,23 @@ async function checkVersion(q: Knex | Knex.Transaction, tenantId: number, policy
     const t = result.impact.thresholds ?? [];
     if (!t.includes('wipe_settings')) result.impact.thresholds = [...t, 'wipe_settings'];
   }
+  // Apple (lot P0-2, tranche T7; D-P02-9): a version that adds or changes a global HTTP proxy, or an encrypted DNS the
+  // user cannot turn off, is shown as network-critical; information only, never a second approver nor a higher level.
+  if (!issues.length && networkCriticalChanged(await publishedContent(q, tenantId, policyId), content, appleCatalog(), policy.uuid)) {
+    const t = result.impact.thresholds ?? [];
+    if (!t.includes('network_critical')) result.impact.thresholds = [...t, 'network_critical'];
+  }
   const after = await q('policy_versions').where({ tenant_id: tenantId, id: versionId }).first('content_sha256') as { content_sha256: string } | undefined;
   if (!after || String(after.content_sha256).trim() !== contentSha256) versionChanged();
   return { ...result, issues, contentSha256 };
+}
+
+/** The content of the policy's published version (null when it has none). */
+async function publishedContent(q: Knex | Knex.Transaction, tenantId: number, policyId: number): Promise<PolicyContentV1 | null> {
+  const current = await q('policies as p').join('policy_versions as v', function joinVersion() {
+    this.on('v.id', '=', 'p.current_version_id').andOn('v.tenant_id', '=', 'p.tenant_id');
+  }).where({ 'p.tenant_id': tenantId, 'p.id': policyId }).first('v.content') as { content: unknown } | undefined;
+  return current ? (typeof current.content === 'string' ? JSON.parse(current.content) : current.content) as PolicyContentV1 : null;
 }
 
 /** Does a version add, remove or change a wipe-capable Android setting against the policy's published version
@@ -637,9 +663,11 @@ export async function changeAssignments(req: Request, tenantId: number, rawBody:
   };
   // A first look, before anything is locked: the preview asked for, an early refusal, what the request must prove.
   const first = await look(db);
+  const warnings = await assignmentWarnings(tenantId, first.deltas);
+  const warned = warnings.length ? { warnings } : {};
   if (dryRun) {
     first.impact.devicesToken = signImpactToken(tenantId, requester.userId, first.change);
-    const body: SubmitOutcome = { outcome: 'preview', impact: first.impact };
+    const body: SubmitOutcome = { outcome: 'preview', impact: first.impact, ...warned };
     return { status: 200, body: { data: body } };
   }
   if (first.impact.conflicts.length) conflictRefusal(first.impact.conflicts);
@@ -686,12 +714,27 @@ export async function changeAssignments(req: Request, tenantId: number, rawBody:
   impact.devicesToken = signImpactToken(tenantId, requester.userId, done.change);
   if (done.approval) {
     approvalService.announceCreated(done.approval);
-    const body: SubmitOutcome = { outcome: 'awaiting_approval', approvalId: done.approval.id, impact };
+    const body: SubmitOutcome = { outcome: 'awaiting_approval', approvalId: done.approval.id, impact, ...warned };
     return { status: 202, body: { data: body } };
   }
   emitPolicyChanged(tenantId, [...new Set(done.deltas.map((d) => (d.after ?? d.before)!.resourceId))]);
-  const body: SubmitOutcome = { outcome: 'applied', impact };
+  const body: SubmitOutcome = { outcome: 'applied', impact, ...warned };
   return { status: 200, body: { data: body } };
+}
+
+/** The non-blocking warnings of a batch (lot P0-2, tranche T7): an app included with a per-app VPN (options.vpnUuid)
+ *  that no applayer of the tenant's policies carries (vpnUuidUnknown). Never a refusal: the VPN may come later. */
+async function assignmentWarnings(tenantId: number, deltas: AssignmentDelta[]): Promise<AssignmentWarning[]> {
+  const named = new Set<string>();
+  for (const d of deltas) {
+    const a = d.after;
+    if (!a || a.resourceType !== 'app' || a.mode !== 'include') continue;
+    const id = (a.options as Record<string, JsonValue> | undefined)?.vpnUuid;
+    if (typeof id === 'string' && id) named.add(id);
+  }
+  if (!named.size) return [];
+  const known = new Set((await knownVpnUuids(tenantId)).map((k) => k.vpnUuid));
+  return [...named].some((id) => !known.has(id)) ? ['vpnUuidUnknown'] : [];
 }
 
 // ── Approval of a publication or of a batch (request type mdm_policy_publish) ──

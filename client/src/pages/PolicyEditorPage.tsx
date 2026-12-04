@@ -2,12 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import toast from 'react-hot-toast';
-import { AlertTriangle, Archive, ArrowLeft, CheckCircle2, FileUp, Pencil, Plus, RefreshCw, Save, Send, Trash2 } from 'lucide-react';
+import { AlertTriangle, Archive, ArrowLeft, CheckCircle2, FileUp, ListTree, Pencil, Plus, RefreshCw, Save, Send, Trash2 } from 'lucide-react';
 import type {
-  AndroidPolicySection as AndroidSectionContent, AppleItem, JsonValue, LegacyAgentPolicySection as LegacyAgentSectionContent, Policy, PolicyConflict, PolicyContentV1, PolicyValidationIssue, PolicyVersion, SchemaKey,
+  AndroidPolicySection as AndroidSectionContent, AppleFormTypeDetail, AppleFormTypeSummary, AppleItem, JsonValue,
+  LegacyAgentPolicySection as LegacyAgentSectionContent, Policy, PolicyConflict, PolicyContentV1, PolicyValidationIssue, PolicyVersion, SchemaKey,
 } from '@obligarth/shared';
-import { POLICY_CATEGORIES, POLICY_CATEGORY_RE, POLICY_MAX_ITEMS, RAW_PROFILE_TYPE, SocketEvents, shortType } from '@obligarth/shared';
-import { mdmApi, type RawProfileImport, type SchemaCatalogView } from '@/api/mdm.api';
+import { POLICY_CATEGORIES, POLICY_CATEGORY_RE, POLICY_MAX_ITEMS, RAW_PROFILE_TYPE, SocketEvents, payloadRefsOf, shortType } from '@obligarth/shared';
+import { mdmApi, type AppleFormSummary, type RawProfileConversion, type RawProfileImport } from '@/api/mdm.api';
 import { isStepUpHandled } from '@/api/client';
 import { useAuthStore } from '@/store/authStore';
 import { registerSocketListener } from '@/socket/socketListeners';
@@ -15,6 +16,11 @@ import { PageContainer } from '@/components/common/PageContainer';
 import { Modal } from '@/components/common/Modal';
 import { Button } from '@/components/common/Button';
 import { useConfirm } from '@/components/common/ConfirmDialog';
+import { SegmentedTabs } from '@/components/common/SegmentedTabs';
+import { ToggleSwitch } from '@/components/common/ToggleSwitch';
+import { AppleItemForm, type RefContext } from '@/components/apple/AppleItemForm';
+import type { PayloadRefCandidate } from '@/components/apple/PayloadRefPicker';
+import { AppleTypePicker, typeTitle } from '@/components/apple/AppleTypePicker';
 import { StateBadge } from '@/components/mdm/DeviceStateBadges';
 import { AssignmentsPanel, announceSubmitOutcome } from '@/components/mdm/Assignments';
 import { ConflictList, ImpactConfirmDialog } from '@/components/mdm/ImpactPreview';
@@ -26,22 +32,35 @@ import { apiErrorBody, apiErrorCode, apiErrorMessage, trCode } from '@/utils/api
 
 // The editor of a policy (modele-donnees-mdm §7.1, §7.2, §11.3): its envelope, its versions (a published version
 // is immutable: a change is a new draft), the items of its Apple section, the validation, the impact preview and
-// the publication, its assignments. The Apple items are edited as JSON (the generated forms are CFG-01, another lot):
-// the keys of each type are listed from the schema catalog to write them by hand. The Android section (lot AN-C2) has
-// forms generated from the catalog of the AMAPI compiler (AndroidPolicySection).
+// the publication, its assignments. The Apple items are edited by forms generated from Apple's schema (lot P0-2,
+// CFG-01: AppleItemForm), with JSON as a way out, item by item: the editor reads only the summary of the catalog when
+// it opens (the types, for the picker and the titles), the form of a type when an item of it is shown. In form mode
+// the values of the item are the truth, in JSON mode its text; a type whose form cannot be read is edited as JSON.
+// The imported profiles and the tombstones are not edited. The Android section (lot AN-C2) has forms generated from
+// the catalog of the AMAPI compiler (AndroidPolicySection).
 
-type SchemaType = SchemaCatalogView['types'][number];
-interface Row { item: AppleItem; text: string; error: string | null }
+/** An Apple item on the screen: in 'form' mode, item.values is the truth; in 'json' mode, the text (parsed at the
+ *  save, or when going back to the form: an error keeps the item in JSON with its message). */
+interface Row { item: AppleItem; mode: 'form' | 'json'; text: string; error: string | null }
 
 const pretty = (v: unknown): string => JSON.stringify(v ?? {}, null, 2);
 /** The item id of the issues of the Android section (server: ANDROID_SECTION_ITEM). */
 const ANDROID_ITEM = 'android';
 /** The item id of the issues of the bridge agent's section (server: LEGACY_AGENT_SECTION_ITEM, lot PONT-POL). */
 const AGENT_ITEM = 'legacyAgent';
-const rowOf = (item: AppleItem): Row => ({ item, text: pretty(item.values ?? {}), error: null });
+const rowOf = (item: AppleItem): Row => ({ item, mode: 'form', text: pretty(item.values ?? {}), error: null });
+
+/** The values of an item typed as JSON; throws with the message to show. */
+function parseValues(text: string, objectMessage: string): Record<string, JsonValue> {
+  const values = JSON.parse(text || '{}') as unknown;
+  if (!values || typeof values !== 'object' || Array.isArray(values)) throw new Error(objectMessage);
+  return values as Record<string, JsonValue>;
+}
 const newId = (): string => (typeof crypto.randomUUID === 'function' ? crypto.randomUUID()
   : 'xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx'.replace(/x/g, () => Math.floor(Math.random() * 16).toString(16)));
 const issueText = (i: PolicyValidationIssue): string => `${trCode(`mdm.validation.${i.code}`, i.code)}${i.path ? ` (${i.path})` : ''}`;
+/** Why a payload of an imported profile stayed raw: a reason of the conversion, else a code of the validation. */
+const convertReasonText = (reason: string): string => trCode(`policies.convert.reason.${reason}`, trCode(`mdm.validation.${reason}`, reason));
 
 export function PolicyEditorPage() {
   const { id } = useParams<{ id: string }>();
@@ -64,15 +83,20 @@ export function PolicyEditorPage() {
   const [dirty, setDirty] = useState(false);
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
-  const [catalog, setCatalog] = useState<SchemaCatalogView | null>(null);
+  // The summary of the Apple catalog (the types without their keys): the only catalog read when the editor opens.
+  const [summary, setSummary] = useState<AppleFormSummary | null>(null);
   const [issues, setIssues] = useState<PolicyValidationIssue[]>([]);
   const [conflicts, setConflicts] = useState<PolicyConflict[]>([]);
   const [validated, setValidated] = useState(false);
   const [busy, setBusy] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
+  /** The type the picker opens on (the declaration superseding a key of the restrictions), null: the whole list. */
+  const [addFocus, setAddFocus] = useState<string | null>(null);
   const [envelopeOpen, setEnvelopeOpen] = useState(false);
   const [publishOpen, setPublishOpen] = useState(false);
   const [imported, setImported] = useState<RawProfileImport | null>(null);
+  // The result of the conversion of an imported profile into typed items (lot P0-2, tranche T9).
+  const [conversion, setConversion] = useState<RawProfileConversion | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const dirtyRef = useRef(false);
   dirtyRef.current = dirty;
@@ -104,7 +128,7 @@ export function PolicyEditorPage() {
     }
   }, [policyId]);
   useEffect(() => { void loadPolicy(); }, [loadPolicy]);
-  useEffect(() => { mdmApi.schema().then(setCatalog).catch(() => setCatalog(null)); }, []);
+  useEffect(() => { mdmApi.schemaSummary().then(setSummary).catch(() => setSummary({ release: { ref: '', commit: '', importedAt: '' }, types: [] })); }, []);
 
   const applyVersion = useCallback((v: PolicyVersion) => {
     setVersion(v);
@@ -162,25 +186,56 @@ export function PolicyEditorPage() {
     }
   };
 
-  const types = useMemo(() => new Map((catalog?.types ?? []).map((x) => [x.type, x])), [catalog]);
+  const types = useMemo(() => new Map((summary?.types ?? []).map((x) => [x.type, x])), [summary]);
+  // The items of the version a reference may name (lot P0-2, tranche T8: references never cross policies).
+  const refCandidates = useMemo<PayloadRefCandidate[]>(() => rows.map((r) => {
+    const v = r.item.values ?? {};
+    const name = typeof v.PayloadCertificateFileName === 'string' && v.PayloadCertificateFileName ? v.PayloadCertificateFileName
+      : typeof v.PayloadDisplayName === 'string' && v.PayloadDisplayName ? v.PayloadDisplayName : r.item.instance ?? null;
+    return { id: r.item.id, type: r.item.type, name, remove: r.item.remove === true };
+  }), [rows]);
+  const titleOfType = useCallback((type: string): string => {
+    const x = types.get(type);
+    return x ? typeTitle(x) : shortType(type);
+  }, [types]);
+  /** Deletes an item; when other items of the version reference it, the editor says so first. */
+  const deleteRow = async (index: number) => {
+    const target = rows[index];
+    if (!target) return;
+    const id = target.item.id.toLowerCase();
+    const referencing = rows.filter((r, i) => i !== index && payloadRefsOf(r.item.values).has(id));
+    if (referencing.length > 0) {
+      const names = referencing.map((r) => titleOfType(r.item.type)).join(', ');
+      if (!(await confirm({
+        message: t('policies.editor.confirmDeleteReferenced', { count: referencing.length, names })
+          || `This item is referenced by ${referencing.length} other item(s) of the version (${names}). Delete it anyway? Their references will be refused until they are changed.`,
+        danger: true,
+      }))) return;
+    }
+    setRows((prev) => prev.filter((r) => r.item.id !== target.item.id));
+    setDirty(true);
+    setValidated(false);
+  };
   const editable = canManage && version?.state === 'draft' && policy?.state !== 'archived' && policy?.shared !== true;
 
-  const patchRow = (index: number, patch: Partial<Row> | ((r: Row) => Row)) => {
+  /** Changes a row; `dirty: false` for a change of display only (the form shown as JSON: the content is the same). */
+  const patchRow = (index: number, patch: Partial<Row> | ((r: Row) => Row), dirtyChange = true) => {
     setRows((prev) => prev.map((r, i) => (i === index ? (typeof patch === 'function' ? patch(r) : { ...r, ...patch }) : r)));
+    if (!dirtyChange) return;
     setDirty(true);
     setValidated(false);
   };
 
-  /** The content as edited; null (and the rows marked) when a block of JSON does not parse. */
+  /** The content as edited; null (and the rows marked) when a block of JSON does not parse. A row in form mode gives
+   *  its item as it is: opened and saved without a change, the content is the same. */
   const buildContent = (): PolicyContentV1 | null => {
     let ok = true;
     const items: AppleItem[] = [];
     const next = rows.map((r) => {
-      if (r.item.type === RAW_PROFILE_TYPE || r.item.remove) { items.push(r.item); return { ...r, error: null }; }
+      if (r.item.type === RAW_PROFILE_TYPE || r.item.remove || r.mode === 'form') { items.push(r.item); return r.error ? { ...r, error: null } : r; }
       try {
-        const values = JSON.parse(r.text || '{}') as unknown;
-        if (!values || typeof values !== 'object' || Array.isArray(values)) throw new Error(t('policies.editor.valuesObject') || 'The values are a JSON object');
-        items.push({ ...r.item, values: values as Record<string, JsonValue> });
+        const values = parseValues(r.text, t('policies.editor.valuesObject') || 'The values are a JSON object');
+        items.push({ ...r.item, values });
         return { ...r, error: null };
       } catch (err) {
         ok = false;
@@ -331,6 +386,39 @@ export function PolicyEditorPage() {
     }
   };
 
+  /** Converts an imported profile into typed items (lot P0-2, tranche T9): on the draft as stored, so the changes on
+   *  the screen are saved first (asked). The payloads that cannot be converted stay in the imported profile. */
+  const convertProfile = async (itemId: string) => {
+    if (!version) return;
+    let expected: string | undefined = version.contentSha256;
+    if (dirty) {
+      if (!(await confirm({ message: t('policies.convert.saveFirst') || 'The draft has unsaved changes: save them before converting the profile?' }))) return;
+      if (!(await save())) return;
+      // The draft was just saved by this screen: the server still checks it is a draft under its lock.
+      expected = undefined;
+    }
+    setBusy(true);
+    try {
+      const out = await mdmApi.convertRawProfile(policyId, version.version, itemId, expected);
+      applyVersion(out.version);
+      setConversion(out);
+      void loadPolicy(out.version.version);
+    } catch (err) {
+      if (apiErrorCode(err) === 'policyVersionChanged') {
+        setChangedElsewhere(true);
+        toast.error(t('policies.editor.savedElsewhere') || 'This draft was saved elsewhere in the meantime: nothing was saved. Reload it to see the other changes (yours are then lost).', { duration: 9000 });
+        return;
+      }
+      if (apiErrorCode(err) === 'validationFailed') {
+        const details = apiErrorBody(err)?.details;
+        setIssues(Array.isArray(details) ? details as PolicyValidationIssue[] : []);
+      }
+      if (!isStepUpHandled(err)) toast.error(apiErrorMessage(err), { duration: 7000 });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   if (loading) {
     return <div className="flex h-64 items-center justify-center"><RefreshCw className="w-6 h-6 animate-spin text-text-muted" /></div>;
   }
@@ -416,7 +504,7 @@ export function PolicyEditorPage() {
                   <Button size="sm" variant="secondary" disabled={busy} onClick={() => fileRef.current?.click()}>
                     <FileUp className="w-3.5 h-3.5 mr-1" />{t('policies.editor.importProfile') || 'Import a profile'}
                   </Button>
-                  <Button size="sm" variant="secondary" disabled={busy || rows.length >= POLICY_MAX_ITEMS} onClick={() => setAddOpen(true)}>
+                  <Button size="sm" variant="secondary" disabled={busy || rows.length >= POLICY_MAX_ITEMS} onClick={() => { setAddFocus(null); setAddOpen(true); }}>
                     <Plus className="w-3.5 h-3.5 mr-1" />{t('policies.editor.addItem') || 'Add an item'}
                   </Button>
                   <Button size="sm" variant="secondary" disabled={busy || !dirty} onClick={() => { void save(); }}>
@@ -484,11 +572,15 @@ export function PolicyEditorPage() {
               <ItemEditor
                 key={r.item.id}
                 row={r}
-                type={types.get(r.item.type)}
+                summary={types.get(r.item.type)}
                 editable={!!editable}
                 issues={itemIssues(r.item.id)}
-                onChange={(patch) => patchRow(index, patch)}
-                onDelete={() => { setRows((prev) => prev.filter((_, i) => i !== index)); setDirty(true); setValidated(false); }}
+                onChange={(patch, dirtyChange) => patchRow(index, patch, dirtyChange)}
+                onDelete={() => { void deleteRow(index); }}
+                onAddType={rows.length < POLICY_MAX_ITEMS ? (type) => { setAddFocus(type); setAddOpen(true); } : undefined}
+                refs={{ candidates: refCandidates, selfId: r.item.id, typeTitle: titleOfType }}
+                onConvert={editable && r.item.type === RAW_PROFILE_TYPE ? () => { void convertProfile(r.item.id); } : undefined}
+                busy={busy}
               />
             ))}
           </section>}
@@ -523,12 +615,13 @@ export function PolicyEditorPage() {
         />
       </section>
 
-      <AddItemDialog
+      <AppleTypePicker
         open={addOpen}
-        onClose={() => setAddOpen(false)}
-        types={catalog?.types ?? []}
-        onAdd={(type) => {
-          setRows((prev) => [...prev, rowOf({ id: newId(), type, values: {} })]);
+        onClose={() => { setAddOpen(false); setAddFocus(null); }}
+        focusType={addFocus}
+        types={summary?.types ?? null}
+        onAdd={(type, values) => {
+          setRows((prev) => [...prev, rowOf({ id: newId(), type, values: values ? structuredClone(values) : {} })]);
           setDirty(true);
           setValidated(false);
         }}
@@ -604,6 +697,52 @@ export function PolicyEditorPage() {
           </div>
         )}
       </Modal>
+      <Modal
+        open={conversion !== null}
+        onClose={() => setConversion(null)}
+        size="md"
+        title={t('policies.convert.title') || 'Profile converted'}
+        footer={<Button onClick={() => setConversion(null)}>{t('common.close') || 'Close'}</Button>}
+      >
+        {conversion && (
+          <div className="space-y-3 text-sm">
+            <section className="space-y-1">
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-text-muted">
+                {t('policies.convert.converted', { count: conversion.converted.length }) || `Converted into items (${conversion.converted.length})`}
+              </h3>
+              {conversion.converted.length === 0
+                ? <p className="text-text-muted">{t('policies.convert.noneConverted') || 'No payload could be converted: the profile stays as it was.'}</p>
+                : (
+                  <ul className="divide-y divide-border/40">
+                    {conversion.converted.map((c) => (
+                      <li key={c.itemId} className="flex items-center gap-2 rounded px-1 py-1.5 hover:bg-bg-tertiary">
+                        <CheckCircle2 className="h-4 w-4 shrink-0 text-green-400" />
+                        <span className="text-text-primary">{titleOfType(c.type)}</span>
+                        <span className="ml-auto font-mono text-[11px] text-text-muted">{shortType(c.type)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+            </section>
+            {conversion.kept.length > 0 && (
+              <section className="space-y-1">
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-text-muted">
+                  {t('policies.convert.kept', { count: conversion.kept.length }) || `Kept in the imported profile (${conversion.kept.length})`}
+                </h3>
+                <ul className="divide-y divide-border/40">
+                  {conversion.kept.map((k) => (
+                    <li key={k.index} className="flex flex-wrap items-center gap-2 rounded px-1 py-1.5 hover:bg-bg-tertiary">
+                      <span className="font-mono text-[11px] text-text-primary">{k.type ? shortType(k.type) : '—'}</span>
+                      <span className="rounded-full bg-amber-400/10 px-2 py-0.5 text-[11px] text-amber-400">{convertReasonText(k.reason)}</span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            )}
+            <p className="text-xs text-text-muted">{t('policies.convert.secretsHint') || 'The secrets of the converted payloads were moved to their keys in the vault; none is shown here. Review the items before publishing.'}</p>
+          </div>
+        )}
+      </Modal>
     </PageContainer>
   );
 }
@@ -612,36 +751,87 @@ function keyLine(k: SchemaKey, secret: boolean): string {
   return `${k.name}: ${k.type}${k.required ? ' *' : ''}${secret ? ' (secret)' : ''}`;
 }
 
-function ItemEditor({ row, type, editable, issues, onChange, onDelete }: {
+/** The form of a type: the one already received, else asked for (once per type for the session); `failed` when it
+ *  cannot be read (the item is then edited as JSON). */
+function useTypeForm(type: string, skip: boolean): { detail: AppleFormTypeDetail | undefined; failed: boolean } {
+  const [detail, setDetail] = useState<AppleFormTypeDetail | undefined>(() => (skip ? undefined : mdmApi.schemaFormLoaded(type)));
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (skip) { setDetail(undefined); return; }
+    const known = mdmApi.schemaFormLoaded(type);
+    if (known) { setDetail(known); setFailed(false); return; }
+    let alive = true;
+    setFailed(false);
+    mdmApi.schemaForm(type).then((d) => { if (alive) setDetail(d); }).catch(() => { if (alive) setFailed(true); });
+    return () => { alive = false; };
+  }, [type, skip]);
+  return { detail, failed };
+}
+
+function ItemEditor({ row, summary, editable, issues, onChange, onDelete, onAddType, refs, onConvert, busy }: {
   row: Row;
-  type: SchemaType | undefined;
+  /** The type in the summary of the catalog (undefined: not in the catalog, or the raw profile). */
+  summary: AppleFormTypeSummary | undefined;
   editable: boolean;
   issues: PolicyValidationIssue[];
-  onChange: (patch: Partial<Row> | ((r: Row) => Row)) => void;
+  onChange: (patch: Partial<Row> | ((r: Row) => Row), dirtyChange?: boolean) => void;
   onDelete: () => void;
+  /** Opens the picker of the types on a type (a declaration superseding a key of the restrictions). */
+  onAddType?: (type: string) => void;
+  /** The items of the version the references of the item may name. */
+  refs?: RefContext;
+  /** An imported profile of an editable draft: converts its payloads into typed items. */
+  onConvert?: () => void;
+  busy?: boolean;
 }) {
   const { t } = useTranslation();
   const [keysOpen, setKeysOpen] = useState(false);
   const { item } = row;
   const raw = item.type === RAW_PROFILE_TYPE;
-  const descriptor = type?.descriptor as { merge?: string; instanceKey?: string } | undefined;
+  const { detail, failed } = useTypeForm(item.type, raw);
+  const descriptor = detail?.descriptor;
   const needsInstance = !raw && descriptor?.merge === 'collection' && !descriptor.instanceKey;
   const canRemove = !raw && descriptor?.merge !== undefined && descriptor.merge !== 'keyed';
   const setItem = (patch: Partial<AppleItem>) => onChange((r) => ({ ...r, item: { ...r.item, ...patch } }));
   const field = 'rounded border border-border bg-bg-secondary px-2 py-1.5 text-sm text-text-primary';
+  const title = raw ? (t('policies.form.rawProfileTitle') || 'Imported profile') : summary ? typeTitle(summary) : shortType(item.type);
+  // The form when the type's is there and the row is in form mode; JSON otherwise (by choice, or as a way out).
+  const formShown = !!detail && row.mode === 'form';
+  const valuesObject = t('policies.editor.valuesObject') || 'The values are a JSON object';
+
+  const toJson = () => onChange((r) => ({ ...r, mode: 'json', text: pretty(r.item.values ?? {}), error: null }), false);
+  const toForm = () => {
+    let values: Record<string, JsonValue>;
+    try {
+      values = parseValues(row.text, valuesObject);
+    } catch (err) {
+      onChange({ error: (err as Error).message }, false);
+      return;
+    }
+    const changed = JSON.stringify(values) !== JSON.stringify(item.values ?? {});
+    onChange((r) => ({ ...r, mode: 'form', error: null, item: changed ? { ...r.item, values } : r.item }), changed);
+  };
+
   return (
-    <div className={`rounded-lg bg-bg-secondary p-3 space-y-2 ${issues.length || row.error ? 'ring-1 ring-red-400/50' : ''}`}>
+    <div className={`rounded-lg bg-bg-secondary p-3 space-y-2 ${issues.length || row.error ? 'ring-1 ring-red-400/50' : ''}`} data-item-type={item.type}>
       <div className="flex flex-wrap items-center gap-2">
-        <span className="font-medium text-text-primary">{type?.title || shortType(item.type)}</span>
+        <span className="font-medium text-text-primary">{title}</span>
         <span className="font-mono text-[11px] text-text-muted break-all">{item.type}</span>
-        {type && !type.enabled && <span className="text-[10px] uppercase px-1.5 py-0.5 rounded bg-amber-400/10 text-amber-400">{t('policies.editor.typeDisabled') || 'not offered'}</span>}
+        {summary && !summary.enabled && <span className="text-[10px] uppercase px-1.5 py-0.5 rounded bg-amber-400/10 text-amber-400">{t('policies.editor.typeDisabled') || 'not offered'}</span>}
         {item.remove && <span className="text-[10px] uppercase px-1.5 py-0.5 rounded bg-red-400/10 text-red-400">{t('policies.editor.tombstone') || 'removes the inherited one'}</span>}
-        {editable && (
-          <button type="button" onClick={onDelete} aria-label={t('common.delete') || 'Delete'} title={t('common.delete') || 'Delete'}
-            className="ml-auto p-1 rounded text-text-muted hover:text-red-400 coarse:min-h-10 coarse:min-w-10">
-            <Trash2 className="w-4 h-4" />
-          </button>
-        )}
+        <span className="ml-auto flex items-center gap-2">
+          {!raw && !item.remove && detail && (
+            <SegmentedTabs size="sm" fill={false} value={row.mode} ariaLabel={t('policies.form.modeLabel') || 'Edit as'}
+              onChange={(m) => { if (m !== row.mode) { if (m === 'json') toJson(); else toForm(); } }}
+              tabs={[{ id: 'form', label: t('policies.form.modeForm') || 'Form' }, { id: 'json', label: t('policies.form.modeJson') || 'JSON' }]} />
+          )}
+          {editable && (
+            <button type="button" onClick={onDelete} aria-label={t('common.delete') || 'Delete'} title={t('common.delete') || 'Delete'}
+              className="p-1 rounded text-text-muted hover:text-red-400 coarse:min-h-10 coarse:min-w-10">
+              <Trash2 className="w-4 h-4" />
+            </button>
+          )}
+        </span>
       </div>
 
       {(needsInstance || item.instance !== undefined) && (
@@ -651,40 +841,64 @@ function ItemEditor({ row, type, editable, issues, onChange, onDelete }: {
         </label>
       )}
       {canRemove && (editable || item.remove) && (
-        <label className="flex items-center gap-2 text-sm text-text-secondary">
-          <input type="checkbox" checked={item.remove === true} disabled={!editable} className="accent-accent"
-            onChange={(e) => onChange((r) => {
-              const next = { ...r.item };
-              if (e.target.checked) { next.remove = true; delete next.values; } else { delete next.remove; next.values = {}; }
-              return { ...r, item: next, text: pretty(next.values ?? {}) };
-            })} />
-          {t('policies.editor.removeInherited') || 'Remove the inherited instance instead of setting values'}
-        </label>
+        <ToggleSwitch size="sm" checked={item.remove === true} disabled={!editable}
+          label={t('policies.editor.removeInherited') || 'Remove the inherited instance instead of setting values'}
+          onChange={(on) => onChange((r) => {
+            const next = { ...r.item };
+            if (on) { next.remove = true; delete next.values; } else { delete next.remove; next.values = {}; }
+            return { ...r, item: next, text: pretty(next.values ?? {}), error: null };
+          })} />
       )}
 
       {raw ? (
-        <p className="text-xs text-text-muted">{t('policies.editor.rawProfile') || 'Imported profile: delivered as it is, encrypted for each device. Its content is not edited here (delete the item and import the file again to replace it).'}</p>
-      ) : !item.remove && (
+        <div className="space-y-2">
+          <p className="text-xs text-text-muted">{t('policies.editor.rawProfile') || 'Imported profile: delivered as it is, encrypted for each device. Its content is not edited here (delete the item and import the file again to replace it).'}</p>
+          {Array.isArray(item.values?.payloads) && item.values!.payloads.length > 0 && (
+            <div className="flex flex-wrap gap-1">
+              {(item.values!.payloads as Array<Record<string, JsonValue>>).map((p, n) => (
+                <span key={n} className="rounded-full bg-bg-tertiary px-2 py-0.5 font-mono text-[11px] text-text-secondary">
+                  {typeof p?.PayloadType === 'string' && p.PayloadType ? shortType(p.PayloadType) : '—'}
+                </span>
+              ))}
+            </div>
+          )}
+          {onConvert && (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button size="sm" variant="secondary" disabled={busy} onClick={onConvert}>
+                <ListTree className="mr-1 h-4 w-4" />{t('policies.convert.button') || 'Convert to items'}
+              </Button>
+              <span className="text-xs text-text-muted">{t('policies.convert.hint') || 'The payloads of an offered type become items edited by forms; the others stay in the imported profile.'}</span>
+            </div>
+          )}
+        </div>
+      ) : item.remove ? null : formShown ? (
+        <AppleItemForm type={item.type} detail={detail} values={item.values ?? {}} editable={editable} issues={issues}
+          onAddType={onAddType} refs={refs} onChange={(values) => onChange((r) => ({ ...r, item: { ...r.item, values } }))} />
+      ) : !detail && !failed && row.mode === 'form' ? (
+        <p className="flex items-center gap-1.5 text-xs text-text-muted"><RefreshCw className="w-3.5 h-3.5 animate-spin" />{t('policies.form.loadingForm') || 'Loading the form…'}</p>
+      ) : (
         <>
+          {failed && <p className="text-xs text-amber-400">{t('policies.form.formUnavailable') || 'The form of this type cannot be read: the item is edited as JSON.'}</p>}
           <textarea
-            value={row.text}
+            value={row.mode === 'json' ? row.text : pretty(item.values ?? {})}
             readOnly={!editable}
-            onChange={(e) => onChange({ text: e.target.value, error: null })}
-            rows={Math.min(18, Math.max(4, row.text.split('\n').length))}
+            aria-label={t('policies.form.jsonLabel', { type: title }) || `Values of ${title} (JSON)`}
+            onChange={(e) => onChange({ mode: 'json', text: e.target.value, error: null })}
+            rows={Math.min(18, Math.max(4, (row.mode === 'json' ? row.text : pretty(item.values ?? {})).split('\n').length))}
             spellCheck={false}
             autoCapitalize="off"
             className="w-full rounded border border-border bg-bg-primary px-2 py-1.5 font-mono text-xs text-text-primary"
           />
-          {row.error && <p className="text-xs text-red-400">{row.error}</p>}
-          {type && type.keys.length > 0 && (
+          {row.error && <p role="alert" className="text-xs text-red-400">{row.error}</p>}
+          {detail && detail.entry.keys.length > 0 && (
             <div className="text-xs">
               <button type="button" onClick={() => setKeysOpen(!keysOpen)} className="text-accent hover:underline coarse:min-h-9" aria-expanded={keysOpen}>
-                {keysOpen ? (t('policies.editor.hideKeys') || 'Hide the keys of this type') : (t('policies.editor.showKeys', { count: type.keys.length }) || `Keys of this type (${type.keys.length})`)}
+                {keysOpen ? (t('policies.editor.hideKeys') || 'Hide the keys of this type') : (t('policies.editor.showKeys', { count: detail.entry.keys.length }) || `Keys of this type (${detail.entry.keys.length})`)}
               </button>
               {keysOpen && (
                 <>
                   <ul className="mt-1 grid gap-x-4 gap-y-0.5 font-mono text-[11px] text-text-secondary sm:grid-cols-2">
-                    {type.keys.map((k) => <li key={k.name} title={k.title}>{keyLine(k, k.name in (type.secretKeys ?? {}))}</li>)}
+                    {detail.entry.keys.map((k) => <li key={k.name} title={k.title}>{keyLine(k, k.name in detail.secretKeys)}</li>)}
                   </ul>
                   <p className="mt-1 text-[11px] text-text-muted">
                     {t('policies.editor.keysHint', { secret: '{"$secretValue": "…"}', variables: '{{device.name}}, {{user.email}}' })}
@@ -698,7 +912,8 @@ function ItemEditor({ row, type, editable, issues, onChange, onDelete }: {
 
       {editable ? (
         <input value={item.note ?? ''} onChange={(e) => setItem({ note: e.target.value || undefined })} maxLength={500}
-          placeholder={t('policies.editor.note') || 'Comment (never sent to a device)'} className={`${field} w-full text-xs`} />
+          placeholder={t('policies.editor.note') || 'Comment (never sent to a device)'} aria-label={t('policies.editor.note') || 'Comment (never sent to a device)'}
+          className={`${field} w-full text-xs`} />
       ) : item.note ? <p className="text-xs text-text-muted">{item.note}</p> : null}
 
       {issues.length > 0 && (
@@ -707,37 +922,6 @@ function ItemEditor({ row, type, editable, issues, onChange, onDelete }: {
         </ul>
       )}
     </div>
-  );
-}
-
-function AddItemDialog({ open, onClose, types, onAdd }: { open: boolean; onClose: () => void; types: SchemaType[]; onAdd: (type: string) => void }) {
-  const { t } = useTranslation();
-  const [q, setQ] = useState('');
-  useEffect(() => { if (open) setQ(''); }, [open]);
-  const shown = useMemo(() => {
-    const needle = q.trim().toLowerCase();
-    return types
-      .filter((x) => x.enabled && x.type !== RAW_PROFILE_TYPE)
-      .filter((x) => !needle || x.type.toLowerCase().includes(needle) || (x.title ?? '').toLowerCase().includes(needle))
-      .sort((a, b) => (a.title || a.type).localeCompare(b.title || b.type));
-  }, [types, q]);
-  return (
-    <Modal open={open} onClose={onClose} size="lg" title={t('policies.editor.addItem') || 'Add an item'}>
-      <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t('common.search') || 'Search'} autoFocus
-        className="w-full rounded border border-border bg-bg-secondary px-2 py-1.5 text-sm text-text-primary" />
-      <ul className="mt-2 max-h-[50vh] overflow-auto divide-y divide-border/50 text-sm">
-        {shown.map((x) => (
-          <li key={x.type}>
-            <button type="button" onClick={() => { onAdd(x.type); onClose(); }} className="w-full text-left px-2 py-2 hover:bg-bg-tertiary">
-              <span className="text-text-primary">{x.title || shortType(x.type)}</span>
-              <span className="ml-2 text-[10px] uppercase text-text-muted">{trCode(`policies.family.${x.family}`, x.family)}</span>
-              <span className="block font-mono text-[11px] text-text-muted break-all">{x.type}</span>
-            </button>
-          </li>
-        ))}
-        {shown.length === 0 && <li className="px-2 py-4 text-text-muted">{t('policies.editor.noType') || 'No type matches.'}</li>}
-      </ul>
-    </Modal>
   );
 }
 

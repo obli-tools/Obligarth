@@ -3,9 +3,10 @@ import type {
   Assignment, AssignmentChange, AssignmentTargetScope, DeviceAppsMeta, DeviceAppView, DeviceCertificateView, DeviceConfigurationView, DeviceDetail,
   DeviceFacets, DeviceLocations, DeviceProfileView, DeviceSummary, EndUser, EndUserImportReport, EnrollmentEpisode, GuardOutcome,
   ImpactDevicesPage, MdmFleetPoint, MdmFleetSummary, Policy, PolicyConflict, PolicyContentV1, PolicyImpact,
-  PolicyValidationIssue, PolicyVersion, SchemaEntry, SubmitOutcome, AppCatalogEntry, AppDetail,
+  PolicyValidationIssue, PolicyVersion, SchemaEntry, SubmitOutcome, AppCatalogEntry, AppDetail, KnownVpnUuid,
 } from '@obligarth/shared';
 import type { DEVICE_CONTACT_FILTERS, DeviceListSortKey } from '@obligarth/shared';
+import type { AppleFormTypeDetail, AppleFormTypeSummary } from '@obligarth/shared';
 
 // =============================================================================
 // Console API of the MDM data model (/api/mdm, modele-donnees-mdm §10.6):
@@ -88,6 +89,15 @@ export interface DevicePatch {
 
 export interface PolicyValidation { valid: boolean; issues: PolicyValidationIssue[]; conflicts: PolicyConflict[] }
 
+/** The conversion of an imported profile into typed items (lot P0-2, tranche T9). Never a value. */
+export interface RawProfileConversion {
+  version: PolicyVersion;
+  /** The payloads converted: their index in the profile, their type, the id of the new item. */
+  converted: Array<{ index: number; type: string; itemId: string }>;
+  /** The payloads kept in the raw profile, with their reason (a code of the conversion or of the validation). */
+  kept: Array<{ index: number; type: string; reason: string }>;
+}
+
 /** A raw profile imported into the draft (POST /api/mdm/policies/:id/raw-profiles). */
 export interface RawProfileImport {
   version: PolicyVersion;
@@ -110,6 +120,18 @@ export interface SchemaCatalogView {
     descriptor: unknown; secretKeys: Record<string, unknown>; forbiddenOwnerships: string[]; enabled: boolean;
   }>;
 }
+
+/** The summary of the Apple catalog (lot P0-2): every type but the raw profile, without keys (the picker of the
+ *  editor, the only catalog it reads when it opens). */
+export interface AppleFormSummary {
+  release: { ref: string; commit: string; importedAt: string };
+  types: AppleFormTypeSummary[];
+}
+
+// The forms of the Apple types, kept for the session (the catalog is code: it changes only with a release, which
+// reloads the console): the request of each type asked for, and the forms already received.
+const formRequests = new Map<string, Promise<AppleFormTypeDetail>>();
+const formsLoaded = new Map<string, AppleFormTypeDetail>();
 
 /** The answer of a guarded write of the configuration: done (200), or waiting for a second approver (202). */
 export type GuardedWrite = SubmitOutcome;
@@ -290,6 +312,13 @@ export const mdmApi = {
       expected ? { expectedContentSha256: expected } : undefined);
     return res.data.data!;
   },
+  /** Converts a raw.profile item of the draft into typed items (lot P0-2, tranche T9): what converted, what stayed raw. */
+  async convertRawProfile(id: number, version: number, itemId: string, expectedContentSha256?: string): Promise<RawProfileConversion> {
+    const expected = expectedSha(expectedContentSha256);
+    const res = await apiClient.post<ApiResponse<RawProfileConversion>>(`/mdm/policies/${id}/versions/${version}/items/${encodeURIComponent(itemId)}/convert`,
+      expected ? { expectedContentSha256: expected } : undefined);
+    return res.data.data!;
+  },
   async importRawProfile(id: number, file: File): Promise<RawProfileImport> {
     const form = new FormData();
     form.append('file', file);
@@ -306,6 +335,16 @@ export const mdmApi = {
   async previewAssignments(changes: AssignmentChange[]): Promise<PolicyImpact> {
     const res = await apiClient.post<ApiResponse<SubmitOutcome>>('/mdm/assignments/changes', { changes }, { params: { dryRun: true } });
     return res.data.data!.impact;
+  },
+  /** The preview of a batch with its non-blocking warnings (vpnUuidUnknown: lot P0-2, tranche T7). */
+  async previewAssignmentsOutcome(changes: AssignmentChange[]): Promise<SubmitOutcome> {
+    const res = await apiClient.post<ApiResponse<SubmitOutcome>>('/mdm/assignments/changes', { changes }, { params: { dryRun: true } });
+    return res.data.data!;
+  },
+  /** The per-app VPNs the tenant's policies define (VPNUUID of their applayer payloads, published or open drafts). */
+  async vpnUuids(): Promise<KnownVpnUuid[]> {
+    const res = await apiClient.get<ApiResponse<KnownVpnUuid[]>>('/mdm/policies/vpn-uuids');
+    return res.data.data ?? [];
   },
   async changeAssignments(changes: AssignmentChange[]): Promise<SubmitOutcome> {
     const res = await apiClient.post<ApiResponse<SubmitOutcome>>('/mdm/assignments/changes', { changes });
@@ -338,6 +377,30 @@ export const mdmApi = {
   async schema(type?: string): Promise<SchemaCatalogView> {
     const res = await apiClient.get<ApiResponse<SchemaCatalogView>>('/mdm/schema/apple', { params: query({ type }) });
     return res.data.data!;
+  },
+  /** The summary of the Apple catalog: the types without their keys. */
+  async schemaSummary(): Promise<AppleFormSummary> {
+    const res = await apiClient.get<ApiResponse<AppleFormSummary>>('/mdm/schema/apple', { params: { summary: '1' } });
+    return res.data.data ?? { release: { ref: '', commit: '', importedAt: '' }, types: [] };
+  },
+  /** The form of an Apple type, asked for once per type (a failed request is asked again by the next call). */
+  schemaForm(type: string): Promise<AppleFormTypeDetail> {
+    const pending = formRequests.get(type);
+    if (pending) return pending;
+    const request = apiClient.get<ApiResponse<AppleFormTypeDetail>>(`/mdm/schema/apple/${encodeURIComponent(type)}/form`)
+      .then((res) => {
+        const detail = res.data.data;
+        if (!detail) throw new Error('Unknown type');
+        formsLoaded.set(type, detail);
+        return detail;
+      });
+    formRequests.set(type, request);
+    request.catch(() => { formRequests.delete(type); });
+    return request;
+  },
+  /** The form of a type already received (no request), else undefined. */
+  schemaFormLoaded(type: string): AppleFormTypeDetail | undefined {
+    return formsLoaded.get(type);
   },
   async impactDevices(token: string, page = 1, pageSize = 100): Promise<ImpactDevicesPage> {
     const res = await apiClient.get<ApiResponse<ImpactDevicesPage>>(`/mdm/impact/${encodeURIComponent(token)}/devices`, { params: { page, pageSize } });

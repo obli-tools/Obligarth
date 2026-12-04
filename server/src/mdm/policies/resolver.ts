@@ -6,6 +6,7 @@ import {
 } from '@obligarth/shared';
 import type { AppleCatalogView } from '../apple/catalog';
 import { appContribution, type Contribution } from './contributions';
+import type { PayloadCompanion } from './payloadRefs';
 import { androidAppContribution } from '../../android/apps/appPolicy';
 
 /** The contribution of an assignment of an Android app (android-amapi §9.6): the key android:app[<package>], its
@@ -124,6 +125,9 @@ export interface ResolvedSetting extends EffectiveSetting {
   /** The winning value (secrets as references, variables as templates); absent for a tombstone. For the
    *  compilation (section 7.9): never written with the effective state. */
   value?: JsonValue;
+  /** The items of the version the winning value references ($payloadRef; lot P0-2, tranche T8), passed on like the
+   *  value: for the compilation only, never written with the effective state. */
+  companions?: PayloadCompanion[];
   /** An app: its App Store id (the compilation's iTunesStoreID / AppStoreID). */
   app?: { storeId: string | null };
 }
@@ -351,6 +355,7 @@ export function resolveDevice(input: ResolutionInput, d: ResolutionDevice, byTar
       key: w.c.key,
       instance: w.c.instance,
       ...(w.c.value !== undefined && !w.c.removed ? { value: w.c.value } : {}),
+      ...(w.c.companions?.length && !w.c.removed ? { companions: w.c.companions } : {}),
       ...(w.c.app ? { app: { storeId: w.c.app.storeId } } : {}),
     });
   }

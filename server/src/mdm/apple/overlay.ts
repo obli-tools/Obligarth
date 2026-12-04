@@ -1,4 +1,4 @@
-import type { Ownership } from '@obligarth/shared';
+import type { Ownership, PayloadRefSpec } from '@obligarth/shared';
 
 // =============================================================================
 // Local overlay of the Apple schema (docs: modele-donnees-mdm §7.3), versioned
@@ -21,20 +21,44 @@ export interface TypeOverlay {
   forbiddenOwnerships?: Ownership[];
   /** Not offered at the MVP (editor hides it, validation refuses it). */
   disabled?: boolean;
+  /** Keys holding a reference to another item of the same version ({"$payloadRef"}; dotted schema path), with the
+   *  types they accept (lot P0-2, tranche T8). */
+  payloadRefs?: Record<string, PayloadRefSpec>;
+  /** The largest value of a data key ({"$data"}; dotted schema path), in bytes (lot P0-2, tranche T6). */
+  dataMaxBytes?: Record<string, number>;
 }
 
 const VPN_SECRET = 'policy.vpn_shared_secret';
+
+// The references between payloads (lot P0-2, tranche T8; D-P02-6): a key naming the PayloadUUID of another payload of
+// the profile holds {"$payloadRef": "<item id>"}, an item of the same version; the referenced payload is embedded in
+// the same profile (a companion, compile.ts) and the marker becomes its PayloadUUID at the rendering (render.ts). A
+// PKCS #12 referenced this way is no longer delivered alone (no second copy of its private key); a root or a PKCS #1
+// still is. SCEP and ACME are planned for P0-3 (shown greyed by the picker until then).
+const PKCS12 = 'com.apple.security.pkcs12';
+const IDENTITY_REF: PayloadRefSpec = { accepts: [PKCS12] };
+const ANCHOR_REFS: PayloadRefSpec = { accepts: ['com.apple.security.root', 'com.apple.security.pkcs1'], many: true };
+const SMIME_REFS: Record<string, PayloadRefSpec> = { SMIMESigningCertificateUUID: IDENTITY_REF, SMIMEEncryptionCertificateUUID: IDENTITY_REF };
+
+/** The keys of a VPN holding secrets, at the same paths in the per-app VPN (com.apple.vpn.managed.applayer), whose
+ *  schema inherits every key of com.apple.vpn.managed (lot P0-2, tranche T7). */
+const VPN_SECRET_KEYS: Record<string, string> = {
+  'VPN.AuthPassword': VPN_SECRET, 'IPSec.SharedSecret': VPN_SECRET, 'IPSec.XAuthPassword': VPN_SECRET,
+  'PPP.AuthPassword': VPN_SECRET, 'IKEv2.Password': VPN_SECRET, 'IKEv2.AuthPassword': VPN_SECRET,
+  'IKEv2.SharedSecret': VPN_SECRET, 'IKEv2.PPK': VPN_SECRET, 'TransparentProxy.Password': VPN_SECRET,
+  'Proxies.HTTPProxyPassword': 'policy.proxy_password',
+};
 
 export const APPLE_OVERLAY: Record<string, TypeOverlay> = {
   'com.apple.applicationaccess': { merge: 'keyed' },
   'com.apple.wifi.managed': { instanceKey: 'SSID_STR',
     secretKeys: { Password: 'policy.wifi_password', 'EAPClientConfiguration.UserPassword': 'policy.eap_password',
-      ProxyPassword: 'policy.proxy_password' } },
-  'com.apple.vpn.managed': { instanceKey: 'UserDefinedName',
-    secretKeys: { 'VPN.AuthPassword': VPN_SECRET, 'IPSec.SharedSecret': VPN_SECRET, 'IPSec.XAuthPassword': VPN_SECRET,
-      'PPP.AuthPassword': VPN_SECRET, 'IKEv2.Password': VPN_SECRET, 'IKEv2.AuthPassword': VPN_SECRET,
-      'IKEv2.SharedSecret': VPN_SECRET, 'IKEv2.PPK': VPN_SECRET, 'TransparentProxy.Password': VPN_SECRET,
-      'Proxies.HTTPProxyPassword': 'policy.proxy_password' } },
+      ProxyPassword: 'policy.proxy_password' },
+    payloadRefs: {
+      PayloadCertificateUUID: { accepts: [PKCS12], planned: ['com.apple.security.scep', 'com.apple.security.acme'] },
+      'EAPClientConfiguration.PayloadCertificateAnchorUUID': ANCHOR_REFS,
+    } },
+  'com.apple.vpn.managed': { instanceKey: 'UserDefinedName', secretKeys: VPN_SECRET_KEYS },
   'com.apple.security.pkcs12': { instanceKey: 'PayloadCertificateFileName',
     secretKeys: { Password: 'policy.pkcs12_password', PayloadContent: 'policy.pkcs12_identity' } },
   'com.apple.security.root': { instanceKey: 'PayloadCertificateFileName' },
@@ -42,7 +66,36 @@ export const APPLE_OVERLAY: Record<string, TypeOverlay> = {
   'com.apple.webcontent-filter': { instanceKey: 'UserDefinedName',
     secretKeys: { Password: 'policy.webfilter_password', 'URLFilterParameters.PIRAuthenticationToken': 'policy.webfilter_password' } },
   'com.apple.configuration.softwareupdate.enforcement.specific': { instanceKey: 'TargetOSVersion' },
+  // Lot P0-2, tranche T5: the accounts. No key of theirs names an instance well (the e-mail address usually holds a
+  // variable, and an instance is never a variable: isInstanceValue): collections whose instance the editor names
+  // (item.instance). The identity (Certificate, a PKCS #12 as data) and the passwords are secrets.
+  'com.apple.eas.account': { merge: 'collection',
+    secretKeys: { Password: 'policy.eas_password', Certificate: 'policy.eas_identity', CertificatePassword: 'policy.eas_identity_password' },
+    payloadRefs: { PayloadCertificateUUID: IDENTITY_REF, ...SMIME_REFS } },
+  'com.apple.mail.managed': { merge: 'collection',
+    secretKeys: { IncomingPassword: 'policy.mail_password', OutgoingPassword: 'policy.mail_password' },
+    payloadRefs: SMIME_REFS },
   // A declaration never carries a secret at the MVP (secret_requires_asset): the beta programme tokens.
+  // Lot P0-2, tranche T6. The extensible single sign-on: one payload per extension (its identifier names the instance;
+  // the Kerberos variant is told by its fixed values, validate.ts). RegistrationToken (Platform SSO) is macOS only:
+  // greyed by its badge on iOS, a secret all the same.
+  'com.apple.extensiblesso': { merge: 'collection', instanceKey: 'ExtensionIdentifier',
+    secretKeys: { RegistrationToken: 'policy.sso_secret' } },
+  // The Web Clips: one per URL (an instance value is 128 characters at most, POLICY_INSTANCE_VALUE_MAX: a longer URL
+  // gives invalid_instance), the icon inline (D-P02-11: a PNG of 64 KiB at most, no table of media).
+  'com.apple.webClip.managed': { merge: 'collection', instanceKey: 'URL', dataMaxBytes: { Icon: 65536 } },
+  // The managed domains (D-P02-8): merged key by key of the top level, like the restrictions.
+  'com.apple.domains': { merge: 'keyed' },
+  // Lot P0-2, tranche T7. The encrypted DNS: several payloads per profile (multiple), none of whose keys names one (the
+  // server URL or name depends on the protocol): a collection whose instance the editor names (item.instance).
+  'com.apple.dnsSettings.managed': { merge: 'collection', payloadRefs: { 'DNSSettings.PayloadCertificateUUID': IDENTITY_REF } },
+  // The global HTTP proxy (one per device, atomic by its schema: multiple false): its password in the vault.
+  'com.apple.proxy.http.global': { secretKeys: { ProxyPassword: 'policy.proxy_password' } },
+  // The per-app VPN: one per VPNUUID (the identifier the apps name: AppleAppOptions.vpnUuid → Attributes.VPNUUID), the
+  // secrets of the VPN at the same paths (its keys are inherited from com.apple.vpn.managed).
+  'com.apple.vpn.managed.applayer': { merge: 'collection', instanceKey: 'VPNUUID', secretKeys: VPN_SECRET_KEYS },
+  // The notifications (D-P02-7): atomic, two policies carrying the type are in conflict (a merge by app may come later).
+  'com.apple.notificationsettings': { merge: 'atomic' },
   'com.apple.configuration.softwareupdate.settings': {
     secretKeys: { 'Beta.OfferPrograms.Program.Token': 'policy.raw_secret', 'Beta.RequireProgram.Token': 'policy.raw_secret' } },
   // Settings items left for their qualification (CFG-08): per-app items (one artifact per item, not per app),
@@ -59,9 +112,10 @@ export const APPLE_OVERLAY: Record<string, TypeOverlay> = {
   'setting.VoiceRoaming': { disabled: true },
 };
 
-/** The types of the pilot offered at the MVP (to be confirmed against the pilot's grid, D12), and the items of the
- *  Settings command (CFG-08) not disabled above. Any other type of the catalog stays greyed. */
-export const MVP_TYPES: ReadonlySet<string> = new Set([
+/** The types offered (the pilot's grid, D12; lot P0-2 adds its own tranche by tranche), with the items of the Settings
+ *  command (CFG-08) not disabled above. Any other type of the catalog (macOS only, assets, not qualified yet) stays
+ *  greyed, refused by the validation. */
+export const OFFERED_TYPES: ReadonlySet<string> = new Set([
   'com.apple.configuration.passcode.settings',
   'com.apple.configuration.softwareupdate.enforcement.specific',
   'com.apple.configuration.softwareupdate.settings',
@@ -75,4 +129,24 @@ export const MVP_TYPES: ReadonlySet<string> = new Set([
   'com.apple.security.pkcs12',
   'com.apple.webcontent-filter',
   'com.apple.vpn.managed',
+  // Lot P0-2, tranche T4 (D-P02-13): Apple Intelligence, Siri and the keyboard as declarations (26.4 and later,
+  // supervised; apply combined, so merged keyed by descriptorOf: no overlay entry), beside the restrictions they
+  // supersede.
+  'com.apple.configuration.intelligence.settings',
+  'com.apple.configuration.external-intelligence.settings',
+  'com.apple.configuration.siri.settings',
+  'com.apple.configuration.keyboard.settings',
+  // Lot P0-2, tranche T5: the Exchange ActiveSync and Mail accounts (instance named in the editor, secrets in the vault).
+  'com.apple.eas.account',
+  'com.apple.mail.managed',
+  // Lot P0-2, tranche T6: the extensible single sign-on (Redirect, Credential, the Kerberos variant), the managed
+  // domains, the Web Clips.
+  'com.apple.extensiblesso',
+  'com.apple.domains',
+  'com.apple.webClip.managed',
+  // Lot P0-2, tranche T7: the network (encrypted DNS, global HTTP proxy, per-app VPN) and the notifications.
+  'com.apple.dnsSettings.managed',
+  'com.apple.proxy.http.global',
+  'com.apple.vpn.managed.applayer',
+  'com.apple.notificationsettings',
 ]);

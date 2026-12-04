@@ -13,7 +13,6 @@
 import type { Knex } from 'knex';
 import { MDM_STALE_AFTER_DAYS_DEFAULT, SETTINGS_KEYS } from '@obligarth/shared';
 import { reasonCodesOf } from '../../integrations/obliwatch/rules';
-import { recordComplianceSignalsInTx } from '../../integrations/obliwatch/signals';
 
 export type AndroidComplianceCode = 'os_outdated' | 'amapi_noncompliant' | 'integrity_at_risk' | 'no_contact' | 'policy_not_applied'
   | 'management_disabled';
@@ -140,6 +139,9 @@ export async function evaluateAndroidDevices(trx: Knex.Transaction, tenantId: nu
     if (wasAtRisk && posture === 'SECURE') out.recovered.push(Number(r.id));
     signals.push({ deviceId: Number(r.id), channel: 'amapi', state: v.state, codes: reasonCodesOf(v.reasons) });
   }
+  // Imported lazily: the signals module pulls in the jobs runtime and the database modules, which the pure compliance
+  // evaluators (mdm/compliance/evaluate.ts and its strip-only unit tests) must not load.
+  const { recordComplianceSignalsInTx } = await import('../../integrations/obliwatch/signals');
   await recordComplianceSignalsInTx(trx, tenantId, signals);
   return out;
 }

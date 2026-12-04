@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
-import { AlertTriangle, ShieldAlert, ShieldCheck, Users } from 'lucide-react';
+import { AlertTriangle, ShieldAlert, ShieldCheck, Users, WifiOff } from 'lucide-react';
 import type { ImpactApprovalReason, ImpactDevicesPage, PolicyConflict, PolicyImpact } from '@obligarth/shared';
 import { parseSettingKey, shortType } from '@obligarth/shared';
 import { mdmApi } from '@/api/mdm.api';
@@ -21,6 +21,7 @@ const REASON_FALLBACK: Record<ImpactApprovalReason, string> = {
   restriction: 'the restriction of this tenant requires it',
   cumulative: 'with the changes made without a second approver over the last hour, the thresholds are reached',
   wipe_settings: 'an Android setting that can wipe a device is added, removed or changed',
+  network_critical: 'a global HTTP proxy, or an encrypted DNS the user cannot turn off, is added or changed: a wrong value cuts the devices from the network',
 };
 
 export const approvalReasonLabel = (t: TFunction, r: ImpactApprovalReason): string =>
@@ -100,6 +101,15 @@ export function ImpactPreview({ impact, compact = false }: { impact: PolicyImpac
           <Counter label={t('mdm.impact.kioskLockChanges') || 'Kiosk lock changes'} value={impact.artifacts.kioskLockChanges} tone="danger" />
         )}
       </div>
+
+      {/* Lot P0-2, tranche T7 (D-P02-9): a badge, never a level of publication of its own nor a second approver. */}
+      {impact.thresholds?.includes('network_critical') && (
+        <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-400/15 px-2.5 py-1 text-xs font-medium text-amber-400"
+          title={approvalReasonLabel(t, 'network_critical')}>
+          <WifiOff className="w-3.5 h-3.5" />
+          {t('mdm.impact.networkCriticalBadge') || 'Network-critical'}
+        </span>
+      )}
 
       <div
         className={`flex items-start gap-2 rounded-lg border p-3 ${impact.approval.required ? 'border-amber-400/40 bg-amber-400/5' : 'border-border bg-bg-tertiary/40'}`}
@@ -267,11 +277,13 @@ function ImpactDevicesModal({ open, onClose, token }: { open: boolean; onClose: 
  * `load` returns the preview (dry run); `apply` writes (the interceptor asks for the second factor); the caller
  * tells the user what happened from the result of `apply`.
  */
-export function ImpactConfirmDialog({ open, onClose, title, intro, load, apply, confirmLabel, danger = false, allowConflicts = false }: {
+export function ImpactConfirmDialog({ open, onClose, title, intro, notice, load, apply, confirmLabel, danger = false, allowConflicts = false }: {
   open: boolean;
   onClose: () => void;
   title: string;
   intro?: string;
+  /** Shown above the preview (a non-blocking warning of the change). */
+  notice?: ReactNode;
   load: () => Promise<PolicyImpact>;
   apply: () => Promise<void>;
   confirmLabel?: string;
@@ -324,6 +336,7 @@ export function ImpactConfirmDialog({ open, onClose, title, intro, load, apply, 
       )}
     >
       {intro && <p className="text-sm text-text-secondary mb-3">{intro}</p>}
+      {notice}
       {error ? <p className="text-sm text-red-400">{error}</p>
         : !impact ? <p className="text-sm text-text-muted italic">{t('mdm.impact.computing') || 'Computing the preview…'}</p>
           : <ImpactPreview impact={impact} />}

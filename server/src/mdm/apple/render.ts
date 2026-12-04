@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
-  RAW_PROFILE_TYPE, isSecretRef, subkeyNamed, typedValueKind,
+  RAW_PROFILE_TYPE, isPayloadRef, isSecretRef, subkeyNamed, typedValueKind,
   type ArtifactChannel, type JsonValue, type SchemaKey,
 } from '@obligarth/shared';
 import { PlistData, PlistError, PlistReal, plistFromTypedJson, type PlistDict, type PlistValue } from '../../apple/commands/plist';
@@ -31,6 +31,11 @@ export { RAW_SECRET_PURPOSE };
 // data it is the base64 of the bytes (a PKCS #12 identity, a shared secret in
 // data form). The secrets of a raw profile (purpose policy.raw_secret) are
 // the JSON of the typed value the import moved to the vault.
+// The payloads a profile embeds for the references of its own (companions,
+// lot P0-2, tranche T8: each with its ref, the referenced item's id) get the
+// PayloadUUID derivedUuid(hash, 'ref:' + ref); each marker {"$payloadRef"} of
+// the profile becomes that UUID (an array of markers, an array of UUIDs). The
+// first payload keeps derivedUuid(hash, 0), as before the references.
 // Pure (the secrets are passed in): the unit tests load it.
 // =============================================================================
 
@@ -132,7 +137,12 @@ export type SecretValues = ReadonlyMap<string, Buffer>;
 
 const BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
 
-interface PlistCtx { secrets: SecretValues; raw: boolean }
+interface PlistCtx {
+  secrets: SecretValues;
+  raw: boolean;
+  /** The PayloadUUID of each companion of the profile, by ref (lower case). */
+  refs: ReadonlyMap<string, string>;
+}
 
 function secretValue(x: PlistCtx, id: string, key: SchemaKey | undefined, depth: number): PlistValue {
   const bytes = x.secrets.get(id);
@@ -167,6 +177,12 @@ function toPlist(x: PlistCtx, v: JsonValue, key: SchemaKey | undefined, depth: n
     return v.map((e) => toPlist(x, e, element, depth + 1)).filter((e): e is PlistValue => e !== undefined);
   }
   if (isSecretRef(v)) return secretValue(x, v.$secret, key, depth);
+  if (isPayloadRef(v)) {
+    // A reference to a payload of the profile: its PayloadUUID. One the profile does not carry cannot be rendered.
+    const uuid = x.refs.get(v.$payloadRef.toLowerCase());
+    if (!uuid) throw new RenderError('invalid_value', key?.name ?? null);
+    return uuid;
+  }
   if (typedValueKind(v) !== null) {
     try { return plistFromTypedJson(v, depth); } catch { throw new RenderError('invalid_value', key?.name ?? null); }
   }
@@ -191,7 +207,15 @@ export function profilePlist(a: StoredArtifact, vars: VariableValues, hash: stri
   const raw = a.artifactType === RAW_PROFILE_TYPE;
   const content = Array.isArray(body.PayloadContent) ? body.PayloadContent : [];
   if (content.length === 0) throw new RenderError('invalid_value', 'PayloadContent');
-  const x: PlistCtx = { secrets, raw };
+  // The companions (references between payloads, never in a raw profile): their PayloadUUID by ref.
+  const refs = new Map<string, string>();
+  const refOf = (p: JsonValue, i: number): string | null =>
+    (!raw && i > 0 && isObject(p) && typeof p.ref === 'string' && p.ref !== '' ? p.ref.toLowerCase() : null);
+  content.forEach((p, i) => {
+    const ref = refOf(p, i);
+    if (ref !== null) refs.set(ref, derivedUuid(hash, 'ref:' + ref));
+  });
+  const x: PlistCtx = { secrets, raw, refs };
   const payloads = content.map((p, i): PlistDict => {
     if (!isObject(p) || typeof p.PayloadType !== 'string' || !p.PayloadType) throw new RenderError('invalid_value', 'PayloadType');
     const type = p.PayloadType;
@@ -204,7 +228,7 @@ export function profilePlist(a: StoredArtifact, vars: VariableValues, hash: stri
       PayloadType: type,
       PayloadVersion: raw && typeof values.PayloadVersion === 'number' ? values.PayloadVersion : 1,
       PayloadIdentifier: own('PayloadIdentifier') ?? `${a.identifier}.${i + 1}`,
-      PayloadUUID: own('PayloadUUID') ?? derivedUuid(hash, i),
+      PayloadUUID: own('PayloadUUID') ?? (refOf(p, i) !== null ? refs.get(refOf(p, i)!)! : derivedUuid(hash, i)),
     };
   });
   return {

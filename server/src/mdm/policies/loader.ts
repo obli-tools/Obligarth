@@ -35,10 +35,14 @@ const CACHE_MAX_BYTES = 64 * 1024 * 1024;
 const contributionCache = new Map<string, { list: Contribution[]; bytes: number }>();
 let cachedBytes = 0;
 
-/** An estimate of what the contributions of a version hold (the JSON of their values). */
+/** An estimate of what the contributions of a version hold (the JSON of their values and of their companions). */
 function sizeOf(list: Contribution[]): number {
   let n = 0;
-  for (const c of list) n += 200 + (c.value === undefined ? 0 : JSON.stringify(c.value).length);
+  for (const c of list) {
+    n += 200 + (c.value === undefined ? 0 : JSON.stringify(c.value).length);
+    // The items a value references, copied with it (lot P0-2, tranche T8).
+    for (const x of c.companions ?? []) n += 100 + JSON.stringify(x.values).length;
+  }
   return n;
 }
 

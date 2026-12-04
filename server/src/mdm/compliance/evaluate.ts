@@ -6,7 +6,6 @@ import {
 import { canonicalJson } from '../../audit/canonical';
 import { evaluateAndroidDevices } from '../../android/inventory/compliance';
 import { reasonCodesOf } from '../../integrations/obliwatch/rules';
-import { recordComplianceSignalsInTx } from '../../integrations/obliwatch/signals';
 
 // =============================================================================
 // Minimal compliance (docs: modele-donnees-mdm §4.4; the compliance engine is
@@ -201,7 +200,9 @@ export async function evaluateDevices(trx: Knex.Transaction, tenantId: number, d
     [now, new Date(), s.map((x) => x.id), s.map((x) => x.state), s.map((x) => x.reasons), tenantId]);
   }
   // Obliwatch (lot L3): the D-MOB-* rules of the verdicts that changed (Apple, bridge agent); nothing while the push is
-  // off, never a failure of the evaluation.
+  // off, never a failure of the evaluation. Imported lazily: the signals module pulls in the jobs runtime and the
+  // database modules, which the pure evaluateCompliance (and its strip-only unit tests, npm run test:mdm) must not load.
+  const { recordComplianceSignalsInTx } = await import('../../integrations/obliwatch/signals');
   await recordComplianceSignalsInTx(trx, tenantId, changes.map((c) => ({ deviceId: c.id, channel: c.channel, state: c.state, codes: c.codes })));
   return out;
 }

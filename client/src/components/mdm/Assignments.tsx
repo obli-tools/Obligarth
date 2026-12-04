@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import toast from 'react-hot-toast';
 import { Building2, FolderOpen, FolderSearch, Minus, Pencil, Plus, Smartphone, Trash2 } from 'lucide-react';
-import type { AndroidAppDetail, AppleAppOptions, Assignment, AssignmentChange, AssignmentMode, AssignmentTargetScope, DeviceSummary, JsonValue, Policy, SubmitOutcome } from '@obligarth/shared';
+import type { AndroidAppDetail, AppleAppOptions, Assignment, AssignmentWarning, AssignmentChange, AssignmentMode, AssignmentTargetScope, DeviceSummary, JsonValue, Policy, SubmitOutcome } from '@obligarth/shared';
 import { APPLE_APP_OPTION_DEFAULTS, ASSIGNMENT_PRIORITY } from '@obligarth/shared';
 import { mdmApi } from '@/api/mdm.api';
 import { isStepUpHandled } from '@/api/client';
@@ -16,6 +16,8 @@ import { anonymize } from '@/utils/anonymize';
 import { apiErrorMessage, trCode } from '@/utils/apiError';
 import { androidApi } from '@/api/android.api';
 import { AndroidAppOptionsFields, AndroidOptionIssues, draftOf, optionsOf, type AndroidOptionsDraft } from '@/components/android/AndroidAppOptions';
+import { SuggestInput } from '@/components/forms';
+import { useVpnUuidOptions } from '@/components/apple/suggestionSources';
 
 // Assignments of the policies (modele-donnees-mdm §7.5): a policy applies to the whole tenant, to a group (and its
 // subgroups) or to a device, as an inclusion or an exclusion, with a priority that breaks ties (smaller is
@@ -45,12 +47,47 @@ export function AppOptionsFields({ value, onChange, configText, onConfigText }: 
       {box('removeOnUnenroll', t('apps.options.removeOnUnenroll') || 'Removed with the management', t('apps.options.removeOnUnenrollHint') || 'The app leaves the device when it leaves management.')}
       {box('preventBackup', t('apps.options.preventBackup') || 'No backup of its data', t('apps.options.preventBackupHint') || 'The data of the app are not saved in the backups of the device.')}
       {box('takeOver', t('apps.options.takeOver') || 'Take over the app if the user installed it', t('apps.options.takeOverHint') || 'Never on a personal device enrolled with User Enrollment.')}
+      <VpnUuidOption value={value} onChange={onChange} />
       <label className="block">
         <span className="text-xs text-text-muted">{t('apps.options.config') || 'Managed configuration (JSON, optional, no secret)'}</span>
         <textarea value={configText} onChange={(e) => onConfigText(e.target.value)} spellCheck={false}
           className="mt-1 w-full h-24 rounded border border-border bg-bg-secondary px-2 py-1.5 font-mono text-xs text-text-primary" placeholder='{"ServerURL": "https://example.net"}' />
       </label>
     </div>
+  );
+}
+
+/** The per-app VPN of an app (lot P0-2, tranche T7): a VPNUUID of the tenant's App-Layer VPNs, or typed in; empty, none.
+ *  An unknown one is only a warning (the server answers vpnUuidUnknown, never a refusal). */
+function VpnUuidOption({ value, onChange }: { value: AppleAppOptions; onChange: (v: AppleAppOptions) => void }) {
+  const { t } = useTranslation();
+  const { options, loading, known } = useVpnUuidOptions();
+  const current = value.vpnUuid ?? '';
+  const set = (text: string) => {
+    const { vpnUuid: _drop, ...rest } = value;
+    onChange(text.trim() ? { ...rest, vpnUuid: text.trim() } : rest);
+  };
+  return (
+    <div>
+      <span className="text-xs text-text-muted">{t('apps.options.vpnUuid') || 'Per-app VPN (optional)'}</span>
+      <div className="mt-1">
+        <SuggestInput value={current} onChange={set} options={options} loading={loading} label={t('apps.options.vpnUuid') || 'Per-app VPN (optional)'}
+          placeholder={t('apps.options.vpnUuidPlaceholder') || 'None'}
+          emptyText={t('apps.options.vpnUuidNone') || 'No App-Layer VPN in the policies of this tenant: type a VPNUUID, or leave empty.'} />
+      </div>
+      <span className="mt-0.5 block text-[11px] text-text-muted">{t('apps.options.vpnUuidHint') || 'The traffic of the app goes through the App-Layer VPN with this VPNUUID.'}</span>
+      {!loading && current !== '' && !known.has(current) && <VpnUuidUnknownNotice />}
+    </div>
+  );
+}
+
+/** The warning of a VPNUUID no App-Layer VPN of the tenant carries (vpnUuidUnknown): the assignment is written all the same. */
+export function VpnUuidUnknownNotice() {
+  const { t } = useTranslation();
+  return (
+    <p className="mt-1 rounded bg-amber-400/10 px-2 py-1 text-[11px] text-amber-400">
+      {t('apps.options.vpnUuidUnknown') || 'No App-Layer VPN of this tenant carries this VPNUUID: the app gets no VPN until a policy defines it.'}
+    </p>
   );
 }
 
@@ -71,6 +108,10 @@ export function announceSubmitOutcome(t: TFunction, outcome: SubmitOutcome): voi
     toast.success(t('mdm.outcome.published') || 'Published');
   } else if (outcome.outcome === 'applied') {
     toast.success(t('mdm.outcome.applied') || 'Applied');
+  }
+  // Non-blocking warnings of a change of assignments (lot P0-2, tranche T7).
+  if (outcome.outcome !== 'published' && outcome.warnings?.includes('vpnUuidUnknown')) {
+    toast(t('apps.options.vpnUuidUnknown') || 'No App-Layer VPN of this tenant carries this VPNUUID: the app gets no VPN until a policy defines it.', { duration: 7000 });
   }
 }
 
@@ -158,6 +199,8 @@ export function AssignmentCreateDialog({ open, onClose, resource, targets, onDon
   const [priority, setPriority] = useState<number>(ASSIGNMENT_PRIORITY.default);
   const [previewing, setPreviewing] = useState(false);
   const [appOptions, setAppOptions] = useState<AppleAppOptions>({ ...APPLE_APP_OPTION_DEFAULTS });
+  /** The non-blocking warnings of the preview (vpnUuidUnknown). */
+  const [previewWarnings, setPreviewWarnings] = useState<AssignmentWarning[]>([]);
   const [configText, setConfigText] = useState('');
   const isApp = resource?.type === 'app';
   const android = isApp ? resource?.android : undefined;
@@ -308,7 +351,11 @@ export function AssignmentCreateDialog({ open, onClose, resource, targets, onDon
         open={open && previewing}
         onClose={() => setPreviewing(false)}
         title={t('mdm.assignments.previewTitle') || 'Impact of the assignment'}
-        load={() => mdmApi.previewAssignments(changes)}
+        notice={previewWarnings.includes('vpnUuidUnknown') ? <div className="mb-3"><VpnUuidUnknownNotice /></div> : undefined}
+        load={() => mdmApi.previewAssignmentsOutcome(changes).then((o) => {
+          setPreviewWarnings(o.outcome === 'published' ? [] : o.warnings ?? []);
+          return o.impact;
+        })}
         apply={async () => {
           try {
             const outcome = await mdmApi.changeAssignments(changes);

@@ -134,9 +134,23 @@ export interface AssignmentChange {
   mode?: AssignmentMode; priority?: number; options?: Record<string, JsonValue>;
 }
 
+/** Non-blocking warnings of a change of assignments (lot P0-2, tranche T7). vpnUuidUnknown: an app is given a per-app VPN
+ *  (AppleAppOptions.vpnUuid) that no com.apple.vpn.managed.applayer payload of the tenant's policies carries. */
+export type AssignmentWarning = 'vpnUuidUnknown';
+
 export type SubmitOutcome =
   | { outcome: 'published'; versionId: number; impact: PolicyImpact }
-  | { outcome: 'applied'; impact: PolicyImpact }
-  | { outcome: 'awaiting_approval'; approvalId: number; impact: PolicyImpact }
-  | { outcome: 'preview'; impact: PolicyImpact };
+  | { outcome: 'applied'; impact: PolicyImpact; warnings?: AssignmentWarning[] }
+  | { outcome: 'awaiting_approval'; approvalId: number; impact: PolicyImpact; warnings?: AssignmentWarning[] }
+  | { outcome: 'preview'; impact: PolicyImpact; warnings?: AssignmentWarning[] };
+
+/** A per-app VPN the policies of the tenant define (GET /api/mdm/policies/vpn-uuids; lot P0-2, tranche T7): the VPNUUID
+ *  of a com.apple.vpn.managed.applayer item of a published version or of an open draft, its policy and its name. */
+export interface KnownVpnUuid {
+  vpnUuid: string;
+  policyId: number;
+  policyName: string;
+  /** The VPN's UserDefinedName when it is a plain string, else null. */
+  name: string | null;
+}
 

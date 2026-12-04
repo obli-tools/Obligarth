@@ -16,6 +16,7 @@ import {
   RawProfileError, type RawProfile, rawSecretSites, rawSuspectKeys, readRawProfile, redactRawProfileItem, redactRawProfileValues, withRawSecretRefs,
 } from '../apple/plistRead';
 import { withConfigurationLock } from './configLock';
+import { convertRawItem, rawSecretText, type RawSecretKind } from './rawProfileConvert';
 import { requestTenantResolution } from './triggers';
 import { androidContributions } from '../android/contributions';
 import { legacyAgentContributions } from '../legacyAgent/contributions';
@@ -24,7 +25,7 @@ import { FAILED_PASSWORDS_FOR_WIPE } from '../android/overlay';
 import type { AndroidValidationOptions } from '../android/validate';
 import {
   ANDROID_SECTION_ITEM, androidNodeAt, androidPathText, contentBytes, hasSecretValue, LEGACY_AGENT_SECTION_ITEM, POLICY_MAX_CONTENT_BYTES, RAW_SECRET_PURPOSE,
-  rawProfilesOf, validatePolicyContent, withSecretRefs,
+  itemFingerprintsOf, rawProfilesOf, validatePolicyContent, withSecretRefs,
   type SecretRefSite,
 } from './validate';
 
@@ -296,12 +297,26 @@ export async function androidValidationOptions(q: Knex | Knex.Transaction, tenan
   return { adminDomain: e?.admin_domain ?? null, minFailedPasswordsForWipe: FAILED_PASSWORDS_FOR_WIPE.defaultFloor };
 }
 
+/** The items of the policy's published (current) version, by item id (ValidateOptions.keptItems); empty when it has none. */
+export async function publishedItemsOf(q: Knex | Knex.Transaction, tenantId: number, policyUuid: string): Promise<Map<string, string>> {
+  const row = await q('policies as p')
+    .join('policy_versions as v', function joinVersion() { this.on('v.id', '=', 'p.current_version_id').andOn('v.tenant_id', '=', 'p.tenant_id'); })
+    .where({ 'p.tenant_id': tenantId, 'p.uuid': policyUuid })
+    .first('v.content') as { content: unknown } | undefined;
+  if (!row) return new Map();
+  try {
+    return itemFingerprintsOf(parse<PolicyContentV1>(row.content));
+  } catch {
+    return new Map();
+  }
+}
+
 /** Validates a content for a submission or a publication (no secret typed in; references must exist). */
 export async function validateForSubmission(q: Knex | Knex.Transaction, tenantId: number, policyUuid: string, content: unknown):
   Promise<{ issues: PolicyValidationIssue[]; content: PolicyContentV1 | null; androidWipeRules: string[]; legacyAgentWipeRules: string[];
     legacyAgentTenantBound: boolean }> {
   const v = validatePolicyContent(content, { catalog: appleCatalog(), policyUuid, allowSecretValues: false, allowRawProfiles: true,
-    android: await androidValidationOptions(q, tenantId) });
+    keptItems: await publishedItemsOf(q, tenantId, policyUuid), android: await androidValidationOptions(q, tenantId) });
   const issues = [...v.issues, ...(await missingSecrets(q, tenantId, v.secretRefs)), ...(await missingFiles(q, tenantId, v.legacyAgentStoreRefs)),
     ...(await missingPackages(q, tenantId, v.legacyAgentPackageRefs))];
   if (!sectionsOf(v.content).length && !issues.length) issues.push({ itemId: null, path: 'sections.apple.items', code: 'invalid_content' });
@@ -452,6 +467,7 @@ export const policyService = {
       const stored = parse<PolicyContentV1>(row.content);
       const v = validatePolicyContent(withStoredRawProfiles(rawContent, stored), {
         catalog: appleCatalog(), policyUuid: policy.uuid, allowSecretValues: true, keptRawProfiles: rawProfilesOf(stored),
+        keptItems: await publishedItemsOf(trx, tenantId, policy.uuid),
         android: await androidValidationOptions(trx, tenantId),
       });
       const issues = [...v.issues, ...(await missingSecrets(trx, tenantId, v.secretRefs)), ...(await missingFiles(trx, tenantId, v.legacyAgentStoreRefs)),
@@ -605,7 +621,7 @@ export const policyService = {
       } };
       const next: PolicyContentV1 = { format: 1, sections: { ...stored.sections, apple: { items: [...(stored.sections?.apple?.items ?? []), item] } } };
       const v = validatePolicyContent(next, { catalog, policyUuid: policy.uuid, allowSecretValues: false, allowRawProfiles: true,
-        android: await androidValidationOptions(trx, tenantId) });
+        keptItems: await publishedItemsOf(trx, tenantId, policy.uuid), android: await androidValidationOptions(trx, tenantId) });
       const issues = [...v.issues, ...(await missingSecrets(trx, tenantId, v.secretRefs))];
       if (issues.length || !v.content) validationFailed(issues);
       if (hasSecretValue(v.content)) throw new Error('a secret value would be stored');
@@ -628,6 +644,101 @@ export const policyService = {
     // Keys that look like secrets and stay in clear (no rule moved them): shown to the editor (MDM-B5c-R9).
     const suspectKeys = rawSuspectKeys(profile.payloads, sites);
     return { version: rowToVersion(saved), itemId, movedSecrets, suspectKeys, payloadTypes, signed: profile.signed, signature: profile.signature };
+  },
+
+  /**
+   * Converts a raw.profile item of a draft into typed items (lot P0-2, tranche T9; rawProfileConvert.ts): the payloads
+   * of an offered type whose values validate become items, put at the place of the raw profile, followed by the raw
+   * profile reduced to the payloads that stay (deleted when none does). The secrets of the items converted are read
+   * from the vault (purpose policy.raw_secret, the typed value as JSON) and stored again under the purpose of their key,
+   * in the transaction, under the lock of the draft (as importRawProfile). The whole content is validated again before
+   * anything is written. `opts.expectedContentSha256`: as saveDraft (409 policyVersionChanged). Answers the draft as a
+   * reader sees it, what was converted and what was kept with its reason; never a value.
+   */
+  async convertRawProfile(tenantId: number, policyId: number, version: number, itemId: string, actor: PolicyActor,
+    opts: { expectedContentSha256?: string } = {}): Promise<{ version: PolicyVersion; converted: Array<{ index: number; type: string; itemId: string }>;
+      kept: Array<{ index: number; type: string; reason: string }> }> {
+    await policyRow(db, tenantId, policyId);
+    await settleOrphanedPending(db, tenantId, policyId);
+    const wanted = typeof itemId === 'string' ? itemId.toLowerCase() : '';
+    const catalog = appleCatalog();
+    const done = await db.transaction(async (trx) => {
+      const policy = await policyRow(trx, tenantId, policyId, { forUpdate: true });
+      if (policy.state === 'archived') throw new AppError(409, 'An archived policy does not change', 'policyArchived');
+      const row = await versionRow(trx, tenantId, policyId, version, true);
+      if (row.state !== 'draft') throw new AppError(409, 'Only a draft is edited', 'policyVersionNotDraft', { state: row.state });
+      if (draftChangedSince(row.content_sha256, opts.expectedContentSha256)) {
+        throw new AppError(409, 'The draft was saved elsewhere since it was read: read it again', 'policyVersionChanged');
+      }
+      const stored = parse<PolicyContentV1>(row.content);
+      const items = stored.sections?.apple?.items ?? [];
+      const at = items.findIndex((i) => i?.type === RAW_PROFILE_TYPE && typeof i.id === 'string' && i.id.toLowerCase() === wanted);
+      if (at < 0) throw new AppError(404, 'Imported profile not found in the draft', 'rawProfileNotFound');
+      const raw = items[at];
+      // The secrets of the profile: their kind decides whether a payload converts, their text is stored again.
+      const secretIds = new Set<string>();
+      collectSecretIds(raw.values?.payloads, secretIds, 0);
+      const texts = new Map<string, string>();
+      const kinds = new Map<string, RawSecretKind>();
+      const purposes = new Map((await trx('tenant_secrets').where({ tenant_id: tenantId }).whereIn('id', [...secretIds]).select('id', 'purpose') as
+        Array<{ id: string; purpose: string }>).map((r) => [String(r.id), String(r.purpose)]));
+      for (const id of secretIds) {
+        if (purposes.get(id) !== RAW_SECRET_PURPOSE) { kinds.set(id, 'other'); continue; }
+        let bytes: Buffer | null = null;
+        try {
+          bytes = await vault.readTenantSecret(tenantId, id, { trx });
+          const decoded = rawSecretText(bytes.toString('utf8'));
+          kinds.set(id, decoded.kind);
+          if (decoded.text !== null) texts.set(id, decoded.text);
+        } catch (err) {
+          // A secret that cannot be read keeps its payload raw (never its value in the log).
+          logger.warn({ tenantId, policyId, code: (err as { code?: string })?.code ?? 'error' }, 'policy convert: a raw secret could not be read');
+          kinds.set(id, 'other');
+        } finally {
+          bytes?.fill(0);
+        }
+      }
+      const out = convertRawItem(raw, catalog, { policyUuid: policy.uuid, otherItems: items.filter((_, n) => n !== at), secretKinds: kinds });
+      if (out.items.length === 0) return { row, out, secrets: 0, changed: false };
+      // Each secret again, under the purpose of its key; the placeholder replaced by the new reference.
+      const byId = new Map(out.items.map((i) => [i.id, i]));
+      for (const s of out.secrets) {
+        const text = texts.get(s.rawSecretId);
+        if (text === undefined) throw new Error('a converted secret has no value');
+        const id = await vault.createTenantSecret(tenantId, s.purpose, text, { userId: actor.userId }, { trx });
+        let node: unknown = byId.get(s.itemId)!.values;
+        for (let n = 0; n < s.path.length - 1; n++) node = (node as Record<string | number, unknown>)[s.path[n]];
+        (node as Record<string | number, unknown>)[s.path[s.path.length - 1]] = { $secret: id };
+      }
+      const reduced = out.remaining.length ? [{ ...raw, values: { ...raw.values, payloads: out.remaining } }] : [];
+      const nextItems = [...items.slice(0, at), ...out.items, ...reduced, ...items.slice(at + 1)];
+      const next: PolicyContentV1 = { ...stored, format: 1, sections: { ...stored.sections, apple: { items: nextItems } } };
+      const v = validatePolicyContent(next, { catalog, policyUuid: policy.uuid, allowSecretValues: false, allowRawProfiles: true,
+        keptItems: await publishedItemsOf(trx, tenantId, policy.uuid), android: await androidValidationOptions(trx, tenantId) });
+      const issues = [...v.issues, ...(await missingSecrets(trx, tenantId, v.secretRefs)), ...(await missingFiles(trx, tenantId, v.legacyAgentStoreRefs)),
+        ...(await missingPackages(trx, tenantId, v.legacyAgentPackageRefs))];
+      if (issues.length || !v.content) validationFailed(issues);
+      if (hasSecretValue(v.content)) throw new Error('a secret value would be stored');
+      if (contentBytes(v.content) > POLICY_MAX_CONTENT_BYTES) validationFailed([{ itemId: null, path: '', code: 'content_too_large' }]);
+      const [updated] = await trx('policy_versions').where({ tenant_id: tenantId, id: row.id }).update({
+        content: JSON.stringify(v.content), content_sha256: contentSha(v.content), summary: JSON.stringify(v.summary),
+        schema_release: JSON.stringify({ apple: catalog.release.commit }), impact: null,
+      }).returning('*') as Array<Record<string, any>>;
+      await trx('policies').where({ tenant_id: tenantId, id: policyId }).update({ sections: sectionsOf(v.content), updated_by: actor.userId, updated_at: new Date() });
+      return { row: updated, out, secrets: out.secrets.length, changed: true };
+    });
+    const converted = done.out.converted;
+    const kept = done.out.skipped;
+    if (done.changed) {
+      // Counts and types only, never a value.
+      await audit.append({
+        tenantId, action: 'policy.raw_profile_converted', target: { type: 'policy', id: String(policyId) },
+        details: { version: Number(done.row.version), converted: converted.length, kept: kept.length, rawProfileKept: kept.length > 0,
+          convertedTypes: [...new Set(converted.map((c) => c.type))].sort().slice(0, 20),
+          keptTypes: [...new Set(kept.map((k) => k.type))].sort().slice(0, 20), movedToVault: done.secrets },
+      }, actor.auditCtx);
+    }
+    return { version: rowToVersion(done.row), converted, kept };
   },
 
   /** Validation and conflicts of a version, without effect (POST …/validate). */
@@ -658,4 +769,13 @@ function valueAt(content: PolicyContentV1, itemId: string, path: Array<string | 
   const v = (node as { $secretValue?: unknown })?.$secretValue;
   if (typeof v !== 'string') throw new Error('secret value not found at its site');
   return v;
+}
+
+/** The ids of the secret references of a value (the payloads of a raw profile). */
+function collectSecretIds(v: unknown, out: Set<string>, depth: number): void {
+  if (depth > 64 || v === null || typeof v !== 'object') return;
+  if (Array.isArray(v)) { for (const e of v) collectSecretIds(e, out, depth + 1); return; }
+  const id = (v as { $secret?: unknown }).$secret;
+  if (typeof id === 'string' && Object.keys(v).length === 1) { out.add(id); return; }
+  for (const e of Object.values(v)) collectSecretIds(e, out, depth + 1);
 }

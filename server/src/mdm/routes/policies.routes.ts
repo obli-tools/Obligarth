@@ -8,12 +8,14 @@ import { audit } from '../../audit';
 import { AppError } from '../../middleware/errorHandler';
 import { requireAnyTenantCapability, requireTenantCapability } from '../../middleware/rbac';
 import { permissionService } from '../../services/permission.service';
+import { appleFormDetail, appleFormSummary } from '../apple/appleFormCatalog';
 import { appleCatalog } from '../apple/catalog';
 import { listAssignments } from '../policies/assignments';
 import { computeImpact, conflictsOf } from '../policies/impact';
 import { cacheTouched, cachedTouched, verifyImpactToken } from '../policies/impactToken';
 import { policyService, type PolicyActor } from '../policies/policyService';
 import { changeAssignments, emitPolicyChanged, submitVersion, versionImpact, type RouteOutcome } from '../policies/publish';
+import { knownVpnUuids } from '../policies/vpnUuids';
 
 // =============================================================================
 // Console API of the policies (docs: modele-donnees-mdm §7, §10.6): mounted at
@@ -133,6 +135,14 @@ router.post('/policies', manage, async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+// GET /api/mdm/policies/vpn-uuids — the per-app VPNs the tenant's policies define (lot P0-2, tranche T7): the VPNUUID of
+// each applayer item of a published version or an open draft, with its policy and name. Read like the list of policies.
+router.get('/policies/vpn-uuids', async (req, res, next) => {
+  try {
+    res.json({ data: await knownVpnUuids(req.tenantId!) });
+  } catch (err) { next(err); }
+});
+
 // GET /api/mdm/policies/:id
 router.get('/policies/:id', async (req, res, next) => {
   try {
@@ -228,6 +238,25 @@ router.post('/policies/:id/raw-profiles', manage, knownPolicy, uploadProfile, as
   } catch (err) { next(err); }
 });
 
+// POST /api/mdm/policies/:id/versions/:v/items/:itemId/convert — { expectedContentSha256? } (or no body): the raw.profile
+// item of the draft converted into typed items where its payloads allow it (lot P0-2, tranche T9). Answers the draft as a
+// reader sees it, the payloads converted (index, type, new item id) and those kept raw with their reason; never a value.
+// 404 when the draft holds no such raw profile; 409 policyVersionNotDraft, policyVersionChanged.
+router.post('/policies/:id/versions/:v/items/:itemId/convert', manage, async (req, res, next) => {
+  try {
+    const b = parse(SubmitBody, req.body ?? {});
+    const id = idParam(req.params.id);
+    const v = idParam(req.params.v, 'Policy version');
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(req.params.itemId)) {
+      throw new AppError(404, 'Imported profile not found in the draft', 'rawProfileNotFound');
+    }
+    const out = await policyService.convertRawProfile(req.tenantId!, id, v, req.params.itemId, await actorOf(req),
+      { expectedContentSha256: b.expectedContentSha256 });
+    emitPolicyChanged(req.tenantId!, [id]);
+    res.json({ data: { version: out.version, converted: out.converted, kept: out.kept } });
+  } catch (err) { next(err); }
+});
+
 // POST /api/mdm/policies/:id/versions/:v/validate — validation and conflicts, without effect.
 router.post('/policies/:id/versions/:v/validate', async (req, res, next) => {
   try {
@@ -279,8 +308,14 @@ router.post('/assignments/changes', manageAssignments, async (req, res, next) =>
 // ── Schema and previews ────────────────────────────────────────────────────
 
 // GET /api/mdm/schema/apple?type= — the catalog of the editor: schema, merge, instance key, secret keys, offered or not.
+// GET /api/mdm/schema/apple?summary=1 — the types without their keys (the picker of the editor, lot P0-2): group,
+// offered or greyed with the reason.
 router.get('/schema/apple', async (req, res, next) => {
   try {
+    if (req.query.summary === '1' || req.query.summary === 'true') {
+      res.json({ data: appleFormSummary() });
+      return;
+    }
     const catalog = appleCatalog();
     const only = typeof req.query.type === 'string' ? req.query.type : null;
     const types = (only ? [only] : catalog.types()).filter((t) => catalog.entry(t));
@@ -295,6 +330,16 @@ router.get('/schema/apple', async (req, res, next) => {
         }),
       },
     });
+  } catch (err) { next(err); }
+});
+
+// GET /api/mdm/schema/apple/:type/form — the form of a type (lot P0-2): schema, merge, Apple's help, display hints,
+// presets, references between payloads, the purposes of its secret keys (never a value).
+router.get('/schema/apple/:type/form', async (req, res, next) => {
+  try {
+    const detail = await appleFormDetail(String(req.params.type));
+    if (!detail) throw new AppError(404, 'Unknown type');
+    res.json({ data: detail });
   } catch (err) { next(err); }
 });
 
