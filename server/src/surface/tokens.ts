@@ -118,18 +118,19 @@ export interface ConsumedAssetToken {
  * counted and a ready issuance becomes delivering (the device fetched its asset). null for every refusal (malformed,
  * unknown, expired, read up), whatever the reason. The token itself is never written nor logged.
  */
-export async function consumeStoredToken(trx: Knex.Transaction, tenantId: number, token: unknown, now = new Date()): Promise<ConsumedAssetToken | null> {
+export async function consumeStoredToken(trx: Knex.Transaction, tenantId: number, token: unknown, now = new Date(), expectId?: string): Promise<ConsumedAssetToken | null> {
   const hash = storedTokenHash(token);
   if (!hash) return null;
+  // The expected issuance is part of the condition: a token presented for another issuance consumes no read.
   const res = await trx.raw(`
     UPDATE obligarth.credential_issuances
        SET asset_reads = asset_reads + 1,
            state = CASE WHEN state = 'ready' THEN 'delivering' ELSE state END,
            state_at = CASE WHEN state = 'ready' THEN now() ELSE state_at END
      WHERE tenant_id = ? AND asset_token_hash = ? AND delivered_via = 'ddm' AND state IN ('ready', 'delivering')
-       AND asset_reads < ? AND challenge_expires_at > ?
+       AND asset_reads < ? AND challenge_expires_at > ?${expectId !== undefined ? ' AND id = ?' : ''}
     RETURNING id, device_id, template_id, connector_id, challenge_enc, challenge_expires_at, asset_sha256, asset_size, asset_reads`,
-  [tenantId, hash, STORED_TOKEN_MAX_READS, now]) as { rows: ConsumedAssetToken[] };
+  [tenantId, hash, STORED_TOKEN_MAX_READS, now, ...(expectId !== undefined ? [expectId] : [])]) as { rows: ConsumedAssetToken[] };
   const r = res.rows[0];
   if (!r) return null;
   return {
@@ -162,9 +163,12 @@ export const storedDownloadSigner: DownloadTokenSigner = {
   },
   async verify(token, expect) {
     if (storedTokenHash(token) === null) return null;
+    const expectId = expect.versionUuid ? String(expect.versionUuid).toLowerCase() : undefined;
+    // A malformed id would make the uuid comparison raise: refused before the base, nothing consumed.
+    if (expectId !== undefined && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(expectId)) return null;
     const r = await withTenantTransaction(expect.tenantId, STORED, (trx) =>
-      consumeStoredToken(trx, expect.tenantId, token, expect.now !== undefined ? new Date(expect.now * 1000) : new Date()));
-    if (!r || (expect.versionUuid && r.id !== String(expect.versionUuid).toLowerCase())) return null;
+      consumeStoredToken(trx, expect.tenantId, token, expect.now !== undefined ? new Date(expect.now * 1000) : new Date(), expectId));
+    if (!r || (expectId !== undefined && r.id !== expectId)) return null;
     return { deviceId: r.device_id, versionUuid: r.id, expiresAt: Math.floor(new Date(r.challenge_expires_at).getTime() / 1000) };
   },
 };

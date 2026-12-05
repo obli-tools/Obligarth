@@ -105,6 +105,8 @@ export const undiciTransport: OutboundTransport = {
     }
     const body = res.body;
     const close = async (): Promise<void> => { await dispatcher.close().catch(() => undefined); };
+    // No body: nothing will ever drain or cancel a stream, so the per-request agent is closed at once.
+    if (!body) await close();
     return {
       status: res.status,
       header: (name) => res.headers.get(name),

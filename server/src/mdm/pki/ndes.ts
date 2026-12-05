@@ -117,9 +117,18 @@ export async function fetchNdesChallenge(o: NdesFetchOptions): Promise<string> {
   }
   const origin = originOf(target);
   const base = o.transport ?? undiciTransport;
+  let unresolved = false;
   const transport: OutboundTransport = {
     // The PKI screening replaces the brain's public-only rule (the allow-list of the operator).
-    resolve: async (u) => (await assertPkiUrl(u.toString(), { https: true, lookup: o.lookup, allow: o.allow })).addresses,
+    resolve: async (u) => {
+      try {
+        return (await assertPkiUrl(u.toString(), { https: true, lookup: o.lookup, allow: o.allow })).addresses;
+      } catch (err) {
+        // A name that does not resolve this time (the first check passed) is a transient failure, not a refusal.
+        if (err instanceof PkiUrlError && err.code === 'url_unresolved') unresolved = true;
+        throw err;
+      }
+    },
     get: (u, init) => base.get(u, init),
   };
   const authorization = `Basic ${Buffer.from(`${o.username}:${o.password}`, 'utf8').toString('base64')}`;
@@ -132,7 +141,7 @@ export async function fetchNdesChallenge(o: NdesFetchOptions): Promise<string> {
         headers: { authorization, accept: 'text/html', 'cache-control': 'no-cache' }, transport, ...(ca ? { ca } : {}),
       });
     } catch (err) {
-      if (!isOutboundError(err)) throw new NdesError('ndes_unreachable', 'the NDES server is unreachable', true);
+      if (unresolved || !isOutboundError(err)) throw new NdesError('ndes_unreachable', 'the NDES server is unreachable', true);
       switch (err.kind) {
         case 'timeout': throw new NdesError('ndes_timeout', 'the NDES server did not answer in time', true);
         case 'tooLarge': throw new NdesError('ndes_too_large', 'the NDES page is too large');

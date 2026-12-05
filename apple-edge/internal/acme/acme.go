@@ -583,6 +583,20 @@ func (s *Server) newOrder(w http.ResponseWriter, r *http.Request, key string, o 
 	x.caID = caID
 	ch, err := pki.ConsumeACMEIdentifier(ctx, tx, key, caID, ident, now)
 	if errors.Is(err, pki.ErrIdentifierRefused) {
+		// A retried new-order whose first answer was lost (the order was
+		// committed, the response never reached the device): the same
+		// account presenting the same identifier gets its open order back
+		// (RFC 8555 §7.4 allows returning an existing order) instead of a
+		// refusal that would kill the issuance for good. Another account,
+		// or an order no longer open, is still refused.
+		if prev, err := s.openOrderOf(ctx, tx, key, o.Ref, caID, acc.id, ident, now); err != nil {
+			return err
+		} else if prev != nil {
+			if err := tx.Commit(); err != nil {
+				return err
+			}
+			return s.writeJSON(ctx, w, key, http.StatusCreated, s.base(key, o.Ref)+"/order/"+prev.id, s.orderObject(ctx, key, o.Ref, prev, ident))
+		}
 		// Burnt even when expired: commit the consumption.
 		if err := tx.Commit(); err != nil {
 			return err
@@ -610,6 +624,28 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`, x.id, key, caID, o.Ref, 
 		return err
 	}
 	return s.writeJSON(ctx, w, key, http.StatusCreated, s.base(key, o.Ref)+"/order/"+x.id, s.orderObject(ctx, key, o.Ref, x, ident))
+}
+
+// openOrderOf returns the order still open (pending or ready, not expired)
+// that account accountID already holds for the consumed identifier, or
+// nil. The identifier is matched by its hash, as at its consumption.
+func (s *Server) openOrderOf(ctx context.Context, tx *sql.Tx, key, ref, caID, accountID, ident string, now time.Time) (*order, error) {
+	sum := sha256.Sum256([]byte(ident))
+	var id string
+	err := tx.QueryRowContext(ctx, `
+SELECT o.id FROM apple_edge.acme_orders o
+  JOIN apple_edge.credential_challenges c ON c.id = o.challenge_id AND c.tenant_key = o.tenant_key
+ WHERE o.tenant_key = $1 AND o.ca_ref = $2 AND o.ca_id = $3 AND o.account_id = $4
+   AND o.status IN ('pending', 'ready') AND o.expires_at > $5
+   AND c.ca_id = $3 AND c.hash = $6 AND c.kind = 'acme' AND c.used_at IS NOT NULL
+ ORDER BY o.expires_at DESC LIMIT 1`, key, ref, caID, accountID, now, sum[:]).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s.loadOrder(ctx, tx, key, ref, "id", id, accountID, false)
 }
 
 func (s *Server) orderGet(w http.ResponseWriter, r *http.Request, key string, o Op, acc account, payload []byte) error {

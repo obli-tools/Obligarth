@@ -205,16 +205,20 @@ export async function runCampaignStep(trx: Knex.Transaction, tenantId: number, c
     });
     out.autoPaused = true;
   }
+  let newlyAwaiting = false;
   if (d.advanceTo !== null) {
     const look = await lookRingStart(trx, tenantId, campaign.uuid, d.advanceTo, false, now);
     if (look.level === 'restricted') {
-      await raiseInTx(trx, tenantId, 'os_update.ring_awaiting_approval', {
+      const alert = await raiseInTx(trx, tenantId, 'os_update.ring_awaiting_approval', {
         discriminant: alertKey(campaign.id),
         params: { name: campaign.name, position: d.advanceTo, devices: look.size, planned: look.planned },
         navigateTo: `/updates/campaigns/${campaign.uuid}`,
       });
       out.awaitingApproval = d.advanceTo;
       out.advancedTo = null;
+      // Waiting is a change only the first time (the alert is new): a later pass that finds the same wait must not
+      // make every open console refetch the campaign.
+      newlyAwaiting = alert.created;
     } else {
       await startRingNow(d.advanceTo, true);
       out.advancedTo = d.advanceTo;
@@ -241,7 +245,7 @@ export async function runCampaignStep(trx: Knex.Transaction, tenantId: number, c
 
   if (ddm.size) await requestDdmRecompute(trx, tenantId, { deviceIds: [...ddm] });
   if (compliance.size) await requestComplianceEvaluation(trx, tenantId, [...compliance]);
-  const changed = out.started || out.joined || out.left || out.updated || out.overdue || out.autoPaused || out.advancedTo || out.awaitingApproval
+  const changed = out.started || out.joined || out.left || out.updated || out.overdue || out.autoPaused || out.advancedTo || newlyAwaiting
     || d.completeRing !== null || out.completed || out.commands || out.commandRefused;
   if (changed) afterCommit(trx, () => emitChanged(tenantId, [campaign.uuid]));
   return out;
