@@ -36,6 +36,20 @@ function appsConfigFromEnv(): { metadataProvider: AppStoreProviderValue | 'inval
   return { metadataProvider, metadataLabBaseUrl: (process.env.APP_STORE_METADATA_LAB_BASE_URL ?? '').trim() };
 }
 
+// The catalog of Apple OS releases (P0-8 T2, D-OSU-9): OS_CATALOG_MODE = gdmf (default: read-only synchronization from
+// gdmf.apple.com every 6 hours, the Apple root pinned) | off (no synchronization, no network) | file (no
+// synchronization: only the import of a file by a platform administrator feeds the catalog). OS_CATALOG_LAB_BASE_URL
+// and OS_CATALOG_LAB_CA_FILE: laboratory only (the stage lab; refused at start at any other stage), the https origin of a
+// local fake GDMF of the test bench and the PEM of its authority, pinned instead of the Apple root.
+const OS_CATALOG_MODES = ['gdmf', 'off', 'file'] as const;
+export type OsCatalogMode = typeof OS_CATALOG_MODES[number];
+function osCatalogConfigFromEnv(): { mode: OsCatalogMode | 'invalid'; labBaseUrl: string; labCaFile: string } {
+  const raw = (process.env.OS_CATALOG_MODE ?? '').trim().toLowerCase();
+  const mode: OsCatalogMode | 'invalid' = raw === '' ? 'gdmf'
+    : (OS_CATALOG_MODES as readonly string[]).includes(raw) ? raw as OsCatalogMode : 'invalid';
+  return { mode, labBaseUrl: (process.env.OS_CATALOG_LAB_BASE_URL ?? '').trim(), labCaFile: (process.env.OS_CATALOG_LAB_CA_FILE ?? '').trim() };
+}
+
 function publicUrlFromEnv(): string {
   const appUrl = (process.env.APP_URL || '').trim();
   if (appUrl) return appUrl.replace(/\/+$/, '');
@@ -171,6 +185,8 @@ export const config = {
   stage: stageEnv.stage,
   /** The apps (P0-7 T2): the App Store metadata provider (APP_STORE_METADATA_PROVIDER) and the laboratory base URL. */
   apps: appsConfigFromEnv(),
+  /** The catalog of Apple OS releases (P0-8 T2): OS_CATALOG_MODE and the laboratory settings. */
+  osCatalog: osCatalogConfigFromEnv(),
   clientOrigin: process.env.CLIENT_ORIGIN || 'http://localhost:5173',
   forceHttps: process.env.FORCE_HTTPS === 'true',
   appName: process.env.APP_NAME || 'Obligarth',
@@ -313,6 +329,12 @@ export function startupConfigErrors(): string[] {
   if (config.apps.metadataLabBaseUrl) {
     if (config.stage !== 'lab') errors.push('APP_STORE_METADATA_LAB_BASE_URL is a laboratory setting: remove it outside OBLIGARTH_STAGE=lab.');
     else if (!/^https?:\/\/[^\s/]+\/?$/i.test(config.apps.metadataLabBaseUrl)) errors.push('APP_STORE_METADATA_LAB_BASE_URL must be an http(s) origin (http://127.0.0.1:port).');
+  }
+  // The catalog of Apple OS releases (P0-8 T2): refused in every environment.
+  if (config.osCatalog.mode === 'invalid') errors.push('OS_CATALOG_MODE must be gdmf (the default), off or file.');
+  if (config.osCatalog.labBaseUrl || config.osCatalog.labCaFile) {
+    if (config.stage !== 'lab') errors.push('OS_CATALOG_LAB_BASE_URL and OS_CATALOG_LAB_CA_FILE are laboratory settings: remove them outside OBLIGARTH_STAGE=lab.');
+    else if (!/^https:\/\/[^\s/]+\/?$/i.test(config.osCatalog.labBaseUrl) || !config.osCatalog.labCaFile) errors.push('OS_CATALOG_LAB_BASE_URL must be an https origin (https://127.0.0.1:port), with OS_CATALOG_LAB_CA_FILE.');
   }
   const migrateOnBoot = process.env.MIGRATE_ON_BOOT;
   if (migrateOnBoot !== undefined && migrateOnBoot !== '' && migrateOnBoot !== 'true' && migrateOnBoot !== 'false') {

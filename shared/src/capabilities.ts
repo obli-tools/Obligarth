@@ -52,6 +52,8 @@ export const TENANT_CAPABILITIES = [
   // Open a bench session for a station that targets the tenant; checked again at each enrollment token the station
   // asks for under the session (lot BANC §3.3 bis).
   'mdm.bench.operate',
+  // Manage OS update campaigns (P0-8: create, launch, pause, cancel, emergency stop); reading needs none.
+  'mdm.updates.manage',
 ] as const;
 
 export type TenantCapability = typeof TENANT_CAPABILITIES[number];
@@ -76,6 +78,7 @@ export const TENANT_CAPABILITY_LABELS: Record<TenantCapability, string> = {
   'mcp.access_keys':       'MCP · Personal access keys for AI agents',
   'mdm.bench.manage':      'Enrollment · Bench stations and provisioning history',
   'mdm.bench.operate':     'Enrollment · Bench operation (unused: no bench session since 28/11/2026)',
+  'mdm.updates.manage':    'MDM · OS update campaigns',
 };
 
 /** Device capabilities. 'monitor' is the baseline every team permission row

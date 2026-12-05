@@ -364,4 +364,18 @@ export function registerMvpCommandSpecs(): void {
       }),
     }),
   });
+  // 24: the ScheduleOSUpdate fallback of the OS update campaigns (P0-8 T9, D-OSU-3), for supervised iOS 15 and 16
+  // devices only (the declaration softwareupdate.enforcement.specific serves iOS 17 and later; Apple removed the
+  // command in the 27 OSes). Enqueued by a campaign step alone (origin 'campaign'): no capability, so no console
+  // route nor action, and reserved to the system origins whatever its parameters.
+  registerCommandSpec({
+    requestType: 'ScheduleOSUpdate', restrictionKey: null, capability: null, supervised: 'required', ownership: E_C,
+    enrollmentStates: ENROLLED, perDevice: false, maxTargets: 10_000, expiresInSeconds: 7 * DAY, guardedBy: null, reasonRequired: false,
+    params: z.object({
+      productVersion: z.string().regex(/^\d{1,3}\.\d{1,3}(\.\d{1,3})?$/),
+      installAction: z.enum(['InstallASAP', 'InstallForceRestart', 'DownloadOnly']),
+    }).strict(),
+    systemOnly: () => true,
+    build: (p) => ({ Updates: [{ ProductVersion: p.productVersion, InstallAction: p.installAction }] }),
+  });
 }

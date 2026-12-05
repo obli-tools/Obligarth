@@ -22,7 +22,9 @@ const MAX_IDS = 1000;
 
 /** The kinds of change (mdm_change_ledger_kind_check; the governed changes of the dynamic groups: P0-5 T7). */
 export type LedgerKind = 'version' | 'assignments' | 'group_move' | 'group_delete' | 'device_move'
-  | 'smart_group_rule' | 'smart_group_delete' | 'smart_group_release' | 'device_facts';
+  | 'smart_group_rule' | 'smart_group_delete' | 'smart_group_release' | 'device_facts'
+  /** P0-8: the launch of an OS update campaign and the start of one of its rings (updates/launch.ts). */
+  | 'os_campaign_launch' | 'os_campaign_ring_start';
 
 export interface RecentChanges {
   devices: Set<number>;

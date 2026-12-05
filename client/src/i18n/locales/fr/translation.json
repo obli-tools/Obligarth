@@ -54,6 +54,7 @@
     "security": "Sécurité",
     "devices": "Appareils",
     "navigation": "Navigation",
+    "osUpdates": "Mises à jour",
     "policies": "Politiques",
     "supervision": "Supervision",
     "menu": "Menu",
@@ -2116,7 +2117,19 @@
       "obliwatch_action_refused": "Action d’Obliwatch refusée",
       "obliwatch_action_expired": "Action d’Obliwatch expirée",
       "obliwatch_action_cancelled": "Action d’Obliwatch annulée",
-      "obliwatch_action_result_dead": "Résultats d’actions Obliwatch abandonnés (lettres mortes)"
+      "obliwatch_action_result_dead": "Résultats d’actions Obliwatch abandonnés (lettres mortes)",
+      "os_update_catalog_imported": "Catalogue des versions d'OS importé depuis un fichier",
+      "os_update_campaign_launched": "Campagne de mise à jour d'OS lancée",
+      "os_update_ring_started": "Anneau d'une campagne de mise à jour d'OS démarré",
+      "os_update_campaign_resumed": "Campagne de mise à jour d'OS reprise",
+      "os_update_campaign_created": "Campagne de mise à jour d'OS créée",
+      "os_update_campaign_updated": "Campagne de mise à jour d'OS modifiée",
+      "os_update_campaign_deleted": "Brouillon de campagne de mise à jour d'OS supprimé",
+      "os_update_campaign_completed": "Campagne de mise à jour d'OS terminée",
+      "os_update_device_excluded": "Appareil exclu d'une campagne de mise à jour d'OS",
+      "os_update_campaign_paused": "Campagne de mise à jour d'OS mise en pause",
+      "os_update_campaign_halted": "Campagne de mise à jour d'OS arrêtée (application retirée)",
+      "os_update_campaign_cancelled": "Campagne de mise à jour d'OS annulée"
     },
     "families": {
       "auth": "Authentification",
@@ -2176,7 +2189,8 @@
       "mdm_privacy_manage": "Confidentialité · Profils, notice et rétention",
       "mcp_access_keys": "MCP · Clés d’accès personnelles pour agents IA",
       "mdm_bench_manage": "Enrôlement · Stations de banc et historique d'intégration",
-      "mdm_bench_operate": "Enrôlement · Opération de banc (sans effet : plus de session de banc)"
+      "mdm_bench_operate": "Enrôlement · Opération de banc (sans effet : plus de session de banc)",
+      "mdm_updates_manage": "MDM · Campagnes de mises à jour d’OS"
     }
   },
   "notificationCenter": {
@@ -2351,7 +2365,12 @@
       "smartGroupMembership": "{{added}} appareil(s) entrent, {{removed}} sortent ; {{total}} membre(s) ensuite",
       "deviceFacts": "Modification de la fiche de l'appareil",
       "deviceFactsFields": "Champs",
-      "deviceFactsGroups": "Groupes dynamiques rejoints : {{entered}} ; quittés : {{left}}"
+      "deviceFactsGroups": "Groupes dynamiques rejoints : {{entered}} ; quittés : {{left}}",
+      "osCampaignLaunch": "Lancement de la campagne de mise à jour d'OS",
+      "osCampaignPlan": "Plan : {{touched}} appareil(s) sur {{fleet}}",
+      "osCampaignRingSize": "{{size}} appareil(s) maintenant, {{planned}} dans le plan approuvé",
+      "osCampaignRingStart": "Démarrage de l'anneau {{position}} {{name}} de la campagne de mise à jour d'OS",
+      "osCampaignTarget": "Version cible"
     }
   },
   "os": {
@@ -2899,7 +2918,8 @@
         "system": "Système",
         "approval": "Demande approuvée",
         "guard": "Action gardée",
-        "remote": "Assistance à distance"
+        "remote": "Assistance à distance",
+        "campaign": "Campagne de mise à jour d'OS"
       },
       "push": {
         "sent": "Poussée envoyée",
@@ -2946,7 +2966,8 @@
         "RemoveProfile": "Retirer un profil",
         "InstallApplication": "Installer une application",
         "RemoveApplication": "Supprimer une application",
-        "Settings": "Réglages"
+        "Settings": "Réglages",
+        "ScheduleOSUpdate": "Programmer une mise à jour d'OS"
       },
       "command": "Commande",
       "send": "Envoyer",
@@ -3340,6 +3361,26 @@
         "internal_profile_expired": {
           "title": "Signature d'une app interne expirée",
           "message": "La signature de l'app interne {{appName}} (version {{version}}) a expiré le {{notAfter}} : l'app ne s'ouvre plus sur les appareils. Publiez une version signée de nouveau."
+        }
+      },
+      "os_catalog": {
+        "stale": {
+          "title": "Catalogue des versions Apple non synchronisé",
+          "message": "Le catalogue des versions d'OS Apple n'a pas été synchronisé depuis GDMF depuis plus de {{hours}} heures (dernière erreur : {{code}}) : les campagnes utilisent le catalogue précédent."
+        },
+        "new_release": {
+          "title": "Nouvelles versions d'OS Apple",
+          "message": "{{count}} nouvelle(s) version(s) publique(s) d'OS Apple dans le catalogue : {{releases}}."
+        }
+      },
+      "os_update": {
+        "campaign_auto_paused": {
+          "title": "Campagne de mise à jour d'OS mise en pause automatiquement",
+          "message": "La campagne de mise à jour d'OS {{name}} a été mise en pause : {{failed}} des {{devices}} appareil(s) de l'anneau {{position}} ont échoué. Vérifiez les échecs, puis reprenez ou annulez la campagne."
+        },
+        "ring_awaiting_approval": {
+          "title": "Anneau d'une campagne de mise à jour d'OS en attente de démarrage",
+          "message": "L'anneau {{position}} de la campagne de mise à jour d'OS {{name}} a atteint ses seuils mais n'a pas démarré seul : il compte maintenant {{devices}} appareil(s), {{planned}} dans le plan approuvé. Démarrez-le à la main."
         }
       }
     },
@@ -4314,6 +4355,12 @@
     "invalidRequest": "La demande n'est pas valide.",
     "crossTenantBatch": "Une demande n'agit que sur un seul tenant.",
     "tenantFrozen": "Les commandes de ce tenant sont gelées.",
+    "osCampaignInvalid": "La campagne de mise à jour n’est pas valide.",
+    "osCampaignNotFound": "Campagne de mise à jour introuvable.",
+    "osCampaignNotDraft": "La campagne de mise à jour n’est plus un brouillon.",
+    "osCampaignAwaitingApproval": "Le lancement de cette campagne de mise à jour attend une approbation : elle ne peut être ni modifiée ni supprimée d’ici là.",
+    "osCampaignNameTaken": "Une campagne de mise à jour de ce nom est en cours.",
+    "osCampaignRingNotStartable": "Cet anneau de la campagne ne peut pas démarrer maintenant.",
     "commandRefused": "La commande ne peut pas être envoyée à cet appareil.",
     "locationDisabledByPrivacy": "Le profil de confidentialité de la propriété de cet appareil n'autorise pas sa localisation.",
     "clientApproverRequired": "Un approbateur côté client désigné du tenant doit examiner cette demande, jamais le côté du prestataire : désignez-en un d'abord.",
@@ -4612,7 +4659,14 @@
     "unsupportedMediaType": "Ce type de fichier n’est pas accepté",
     "unsupportedPlatform": "L’app n’est destinée ni à l’iPhone ni à l’iPad",
     "versionExists": "Ce fichier est déjà une version",
-    "versionNotNewer": "Le versionCode de cet APK doit être supérieur à celui de la version publiée."
+    "versionNotNewer": "Le versionCode de cet APK doit être supérieur à celui de la version publiée.",
+    "osCampaignStateInvalid": "L'état de la campagne ne permet pas cette action",
+    "osCampaignDeviceNotFound": "Cet appareil ne fait pas partie de la campagne",
+    "osCatalogNotJson": "Le fichier n'est pas du JSON.",
+    "osCatalogInvalid": "Le fichier n'est pas un catalogue GDMF.",
+    "osFamilyInvalid": "Famille d'OS inconnue.",
+    "platformAdminRequired": "Réservé aux administrateurs de la plateforme.",
+    "invalidQuery": "Filtre invalide."
   },
   "deviceEnrollment": {
     "title": "Inscription des appareils",
@@ -6414,7 +6468,8 @@
         "app_icons_orphaned": "Icônes d'applications qui ne sont plus installées",
         "android_inbox": "Événements Android appliqués",
         "backups": "Sauvegardes",
-        "smart_group_memberships": "Entrées et sorties des groupes dynamiques"
+        "smart_group_memberships": "Entrées et sorties des groupes dynamiques",
+        "os_adoption_snapshots": "Photos quotidiennes de l’adoption des versions d’OS"
       }
     },
     "notice": {
@@ -8500,6 +8555,249 @@
       "allowAdminDesc": "Un analyste d'Obliwatch qui est administrateur de la plateforme ici peut envoyer des demandes d'action sur tous les tenants. Désactivé : refusé ; les analystes passent par un compte de tenant.",
       "confirmAllowAdmin": "Un administrateur de la plateforme voit tous les tenants : via Obliwatch, ses demandes atteindront chaque tenant qui accepte les demandes d'action. Continuer ?",
       "obligateHint": "Obligarth déclare à Obligate ce qu'il accepte d'Obliwatch. Validez ces règles sur la page Délégation d'Obligate (second facteur) : d'ici là, Obliwatch ne peut pas appeler Obligarth."
+    }
+  },
+  "osUpdates": {
+    "title": "Mises à jour",
+    "subtitle": "Les versions d'OS du parc, les campagnes de mise à jour des appareils Apple et le catalogue des versions Apple.",
+    "tabs": {
+      "adoption": "Adoption",
+      "campaigns": "Campagnes",
+      "catalog": "Catalogue"
+    },
+    "adoption": {
+      "allPlatforms": "Toutes les plateformes",
+      "allGroups": "Tous les groupes",
+      "group": "Groupe",
+      "total_one": "{{count}} appareil enrôlé",
+      "total_other": "{{count}} appareils enrôlés",
+      "version": "Version",
+      "devices": "Appareils",
+      "share": "Part",
+      "status": "État",
+      "gap": "Écart avec la dernière supportée",
+      "upToDate": "À jour",
+      "latest": "Dernière",
+      "unknownModel": "Modèle absent du catalogue",
+      "unknownVersion": "Version inconnue",
+      "major": "Version {{major}}",
+      "empty": "Aucun appareil enrôlé.",
+      "behind_one": "{{count}} en retard (jusqu’à {{gap}} versions, dernière {{latest}})",
+      "behind_other": "{{count}} en retard (jusqu’à {{gap}} versions, dernière {{latest}})"
+    },
+    "trend": {
+      "title": "Tendance sur 90 jours",
+      "description": "Part des appareils par version majeure, {{days}} jours",
+      "restricted": "L'historique couvre tout le tenant : il n'est montré qu'à ceux qui voient tous les appareils.",
+      "empty": "Aucun relevé pour l’instant : le premier est pris dans la nuit."
+    },
+    "android": {
+      "byVersion": "Versions Android",
+      "patchAge": "Âge du correctif de sécurité",
+      "patchDays": "{{range}} jours",
+      "patchUnknown": "Non remonté",
+      "updateStatus": "État de la mise à jour système",
+      "statusNone": "Non remonté",
+      "status": {
+        "UPDATE_STATUS_UNKNOWN": "Inconnu",
+        "UP_TO_DATE": "À jour",
+        "UNKNOWN_UPDATE_AVAILABLE": "Mise à jour disponible",
+        "SECURITY_UPDATE_AVAILABLE": "Mise à jour de sécurité disponible",
+        "OS_UPDATE_AVAILABLE": "Mise à jour d'OS disponible"
+      }
+    },
+    "campaigns": {
+      "name": "Nom",
+      "target": "Cible",
+      "state": "État",
+      "progress": "Progression",
+      "updatedAt": "Modifiée",
+      "empty": "Aucune campagne pour l’instant.",
+      "halted": "Arrêtée",
+      "back": "Campagnes",
+      "ring": "Anneau",
+      "deadline": "Échéance",
+      "startedAt": "Démarré"
+    },
+    "campaignStates": {
+      "draft": "Brouillon",
+      "scheduled": "Planifiée",
+      "running": "En cours",
+      "paused": "En pause",
+      "completed": "Terminée",
+      "cancelled": "Annulée"
+    },
+    "ringStates": {
+      "pending": "En attente",
+      "active": "Actif",
+      "completed": "Terminé",
+      "skipped": "Sauté"
+    },
+    "catalog": {
+      "lastSuccess": "Dernière synchronisation",
+      "lastAttempt": "Dernier essai",
+      "lastError": "Dernière erreur",
+      "never": "Jamais",
+      "noError": "Aucune",
+      "import": "Importer un fichier GDMF",
+      "imported": "Catalogue importé : {{upserted}} versions, {{withdrawn}} retirées",
+      "showWithdrawn": "Afficher les versions retirées",
+      "version": "Version",
+      "build": "Build",
+      "set": "Ensemble",
+      "posted": "Publiée",
+      "expires": "Expire",
+      "devices": "Appareils supportés",
+      "empty": "Aucune version au catalogue pour cette famille.",
+      "withdrawn": "Retirée",
+      "setPublic": "Publique",
+      "setAsset": "Asset (MDM)",
+      "expired": "Expirée le {{date}}",
+      "errorCodes": {
+        "gdmf_http": "Apple a répondu HTTP {{status}}",
+        "gdmf_tls_refused": "Chaîne de certificats refusée",
+        "gdmf_root_mismatch": "La racine épinglée ne correspond pas",
+        "gdmf_not_json": "La réponse n'est pas du JSON",
+        "gdmf_bad_format": "Format inattendu",
+        "gdmf_empty": "Catalogue vide refusé",
+        "gdmf_redirect": "Redirection refusée",
+        "gdmf_refused": "Catalogue refusé",
+        "gdmf_timeout": "Délai dépassé",
+        "gdmf_network": "Erreur réseau",
+        "gdmf_too_large": "Réponse trop volumineuse",
+        "gdmf_circuit_open": "Suspendu après des échecs répétés",
+        "gdmf_unexpected": "Erreur inattendue"
+      }
+    },
+    "wizard": {
+      "addRing": "Ajouter un anneau",
+      "alreadyUpdated_one": "{{count}} déjà à jour",
+      "alreadyUpdated_other": "{{count}} déjà à jour",
+      "approvalSent": "Demande d'approbation envoyée : un second approbateur doit accepter le lancement.",
+      "autoAdvance": "Démarrer l'anneau suivant seul",
+      "autoAdvanceHint": "Une fois l'observation écoulée et assez d'appareils de l'anneau à jour.",
+      "chosen": "Choisie",
+      "deadlineOffset": "Échéance (jours après le démarrage)",
+      "deadlineTime": "Heure de l'échéance (locale à l'appareil, HH:MM)",
+      "detailsUrl": "Lien de détails (facultatif, https)",
+      "devices": "Appareils",
+      "eligible_one": "{{count}} éligible",
+      "eligible_other": "{{count}} éligibles",
+      "eligibleOne": "Éligible",
+      "expiryWarning": "Cette version expire avant l'échéance la plus tardive du plan : les appareils des derniers anneaux ne seraient pas servis.",
+      "failureRatio": "Échecs qui mettent en pause (%)",
+      "groups": "Groupes",
+      "launchHint": "Le lancement demande votre second facteur ; une grande campagne part plutôt vers un second approbateur.",
+      "majorWarning": "La majorité du parc est en iOS {{major}} : cette campagne change de version majeure.",
+      "minGraceDays": "Délai minimal pour un retardataire (jours)",
+      "name": "Nom",
+      "next": "Enregistrer et continuer",
+      "noSmartGroups": "Aucun groupe dynamique dans ce tenant.",
+      "previewTotal": "{{touched}} appareil(s) seront mis à jour, sur {{fleet}} enrôlés.",
+      "previous": "Précédent",
+      "remainder": "Le reste du parc",
+      "remainderHint": "Tout appareil éligible qu'aucun anneau précédent ne prend, résolu au démarrage de l'anneau.",
+      "removeRing": "Retirer l'anneau",
+      "ringName": "Nom de l'anneau",
+      "ringNameRequired": "Chaque anneau doit avoir un nom.",
+      "ringWithoutTarget": "L'anneau {{position}} n'a aucune cible.",
+      "smartGroups": "Groupes dynamiques",
+      "soakDays": "Observation (jours)",
+      "startAuto": "Automatique",
+      "startManual": "À la main",
+      "startMode": "Démarrage",
+      "steps": {
+        "launch": "Lancement",
+        "preview": "Aperçu",
+        "rings": "Anneaux",
+        "schedule": "Échéances",
+        "version": "Version"
+      },
+      "successRatio": "À jour pour avancer (%)",
+      "thresholds": "Seuils",
+      "timeInvalid": "Une heure d'échéance s'écrit HH:MM.",
+      "title": "Nouvelle campagne",
+      "urlInvalid": "Le lien de détails doit commencer par https://",
+      "version": "Version cible (iOS)",
+      "versionRequired": "Donnez un nom et choisissez une version."
+    },
+    "detail": {
+      "all": "Tous",
+      "approvalSent": "Demande d'approbation n° {{id}} envoyée",
+      "cancelConfirm": "La campagne prend fin définitivement et ses déclarations sont retirées. Continuer ?",
+      "cancelled": "Campagne annulée",
+      "deadlineOffset": "J+{{days}} {{time}}",
+      "deleteConfirm": "Supprimer ce brouillon ?",
+      "detailsLink": "Détails",
+      "device": "Appareil",
+      "deviceRow": "Campagne / échéance",
+      "devices": "Appareils",
+      "excludeConfirm": "Exclure {{device}} de la campagne ?",
+      "excluded": "Appareil exclu",
+      "filterReason": "Motif",
+      "filterState": "État",
+      "haltConfirm": "La déclaration de mise à jour est retirée de chaque appareil à sa prochaine synchronisation et la campagne passe en pause. Continuer ?",
+      "halted": "Déclarations retirées",
+      "lastStatus": "Dernier statut",
+      "nextPage": "Page suivante",
+      "noDevice": "Aucun appareil.",
+      "page": "Page {{page}} sur {{pages}}",
+      "pauseReason": {
+        "failure_threshold": "En pause : trop d'échecs",
+        "manual": "En pause manuelle",
+        "tenant_frozen": "En pause : tenant gelé"
+      },
+      "paused": "Campagne en pause",
+      "previousPage": "Page précédente",
+      "reason": "Motif",
+      "resumed": "Campagne reprise",
+      "ringBar": "{{updated}} sur {{members}} à jour",
+      "ringStarted": "Anneau démarré",
+      "rings": "Anneaux",
+      "version": "Version"
+    },
+    "states": {
+      "waiting": "En attente",
+      "ineligible": "Inéligible",
+      "excluded": "Exclu",
+      "scheduled": "Planifié",
+      "acknowledged": "Reçu",
+      "downloading": "Téléchargement",
+      "prepared": "Préparé",
+      "installing": "Installation",
+      "failed": "Échec",
+      "updated": "À jour",
+      "overdue": "En retard",
+      "left": "Sorti"
+    },
+    "reasons": {
+      "platform": "Autre plateforme",
+      "user_enrollment": "User Enrollment",
+      "os_below_17": "Inférieur à iOS 17 (non supervisé, ou inférieur à iOS 15)",
+      "ddm_inactive": "Gestion déclarative inactive",
+      "type_unsupported": "Type d'appareil non pris en charge",
+      "model_unsupported": "Modèle non pris en charge",
+      "downgrade": "Déjà sur cette version ou une plus récente",
+      "release_expired": "Version expirée avant l'échéance",
+      "other_campaign": "Dans une autre campagne",
+      "policy_enforcement": "Mise à jour imposée par une politique",
+      "declaration_invalid": "Déclaration refusée par l'appareil",
+      "install_failed": "Échec de l'installation",
+      "command_error": "Commande de mise à jour refusée par l'appareil",
+      "command_expired": "Commande de mise à jour expirée"
+    },
+    "actions": {
+      "cancel": "Annuler la campagne",
+      "delete": "Supprimer",
+      "edit": "Reprendre le brouillon",
+      "exclude": "Exclure",
+      "export": "Exporter (CSV)",
+      "halt": "Arrêt d'urgence",
+      "launch": "Lancer la campagne",
+      "newCampaign": "Nouvelle campagne",
+      "pause": "Mettre en pause",
+      "resume": "Reprendre",
+      "startRing": "Démarrer l'anneau {{name}}"
     }
   }
 }

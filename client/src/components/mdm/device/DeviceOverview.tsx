@@ -86,7 +86,7 @@ export function DeviceOverview({
         <HardwareAssetCard device={device} android={android} />
         <IdentifiersCard device={device} legacy={legacy} />
         <NetworkCard device={device} channel={channel} android={android} legacy={legacy} />
-        {apple && <DdmCard deviceId={device.id} enabled={apple.ddmEnabled} canSync={canSyncDdm} />}
+        {apple && <DdmCard deviceId={device.id} enabled={apple.ddmEnabled} canSync={canSyncDdm} osUpdateCampaign={apple.osUpdateCampaign ?? null} />}
         {apple && <DeviceRetirementCard deviceId={device.id} canAct={canWrite} isApple />}
       </div>
     </div>

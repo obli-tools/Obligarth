@@ -117,7 +117,10 @@ export const APPLE_OVERLAY: Record<string, TypeOverlay> = {
  *  greyed, refused by the validation. */
 export const OFFERED_TYPES: ReadonlySet<string> = new Set([
   'com.apple.configuration.passcode.settings',
-  'com.apple.configuration.softwareupdate.enforcement.specific',
+  // D-OSU-2 (lot P0-8, T6): com.apple.configuration.softwareupdate.enforcement.specific is no longer offered: an enforced
+  // update goes through an OS update campaign (mdm/updates). A new draft that adds it is refused (type_disabled); the
+  // published versions that carry it still compile (its overlay above stays), and a device holding one is
+  // ineligible / policy_enforcement for the campaigns.
   'com.apple.configuration.softwareupdate.settings',
   'com.apple.applicationaccess',
   'com.apple.wifi.managed',

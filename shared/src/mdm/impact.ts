@@ -72,5 +72,8 @@ export interface ImpactDevicesPage {
 export const POLICY_PUBLISH_KINDS = [
   'version', 'assignments', 'group_move', 'group_delete', 'device_move',
   'smart_group_rule', 'smart_group_delete', 'smart_group_release', 'device_facts',
+  // P0-8: the launch of an OS update campaign and the start of a ring go through the governed change (request type
+  // mdm_policy_publish) instead of a request type of their own (coordination P0 §2).
+  'os_campaign_launch', 'os_campaign_ring_start',
 ] as const;
 export type PolicyPublishKind = typeof POLICY_PUBLISH_KINDS[number];

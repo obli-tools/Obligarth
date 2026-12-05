@@ -54,6 +54,7 @@
     "security": "Security",
     "devices": "Devices",
     "navigation": "Navigation",
+    "osUpdates": "Updates",
     "policies": "Policies",
     "supervision": "Supervision",
     "menu": "Menu",
@@ -2116,7 +2117,19 @@
       "obliwatch_action_refused": "Action of Obliwatch refused",
       "obliwatch_action_expired": "Action of Obliwatch expired",
       "obliwatch_action_cancelled": "Action of Obliwatch cancelled",
-      "obliwatch_action_result_dead": "Obliwatch action results given up (dead letters)"
+      "obliwatch_action_result_dead": "Obliwatch action results given up (dead letters)",
+      "os_update_catalog_imported": "OS release catalog imported from a file",
+      "os_update_campaign_launched": "OS update campaign launched",
+      "os_update_ring_started": "Ring of an OS update campaign started",
+      "os_update_campaign_resumed": "OS update campaign resumed",
+      "os_update_campaign_created": "OS update campaign created",
+      "os_update_campaign_updated": "OS update campaign changed",
+      "os_update_campaign_deleted": "OS update campaign draft deleted",
+      "os_update_campaign_completed": "OS update campaign completed",
+      "os_update_device_excluded": "Device excluded from an OS update campaign",
+      "os_update_campaign_paused": "OS update campaign paused",
+      "os_update_campaign_halted": "OS update campaign stopped (enforcement withdrawn)",
+      "os_update_campaign_cancelled": "OS update campaign cancelled"
     },
     "families": {
       "auth": "Authentication",
@@ -2176,7 +2189,8 @@
       "mdm_privacy_manage": "Privacy · Profiles, notice and retention",
       "mcp_access_keys": "MCP · Personal access keys for AI agents",
       "mdm_bench_manage": "Enrollment · Bench stations and provisioning history",
-      "mdm_bench_operate": "Enrollment · Bench operation (unused: no bench session any more)"
+      "mdm_bench_operate": "Enrollment · Bench operation (unused: no bench session any more)",
+      "mdm_updates_manage": "MDM · OS update campaigns"
     }
   },
   "notificationCenter": {
@@ -2351,7 +2365,12 @@
       "smartGroupMembership": "{{added}} device(s) enter, {{removed}} leave; {{total}} member(s) afterwards",
       "deviceFacts": "Change of the record of the device",
       "deviceFactsFields": "Fields",
-      "deviceFactsGroups": "Dynamic groups entered: {{entered}}; left: {{left}}"
+      "deviceFactsGroups": "Dynamic groups entered: {{entered}}; left: {{left}}",
+      "osCampaignLaunch": "Launch of the OS update campaign",
+      "osCampaignPlan": "Plan: {{touched}} device(s) of {{fleet}}",
+      "osCampaignRingSize": "{{size}} device(s) now, {{planned}} in the approved plan",
+      "osCampaignRingStart": "Start of ring {{position}} {{name}} of the OS update campaign",
+      "osCampaignTarget": "Target version"
     }
   },
   "os": {
@@ -2899,7 +2918,8 @@
         "system": "System",
         "approval": "Approved request",
         "guard": "Guarded action",
-        "remote": "Remote assistance"
+        "remote": "Remote assistance",
+        "campaign": "OS update campaign"
       },
       "push": {
         "sent": "Push sent",
@@ -2946,7 +2966,8 @@
         "RemoveProfile": "Remove a profile",
         "InstallApplication": "Install an app",
         "RemoveApplication": "Remove an app",
-        "Settings": "Settings"
+        "Settings": "Settings",
+        "ScheduleOSUpdate": "Schedule an OS update"
       },
       "command": "Command",
       "send": "Send",
@@ -3340,6 +3361,26 @@
         "internal_profile_expired": {
           "title": "Internal app signature expired",
           "message": "The signature of the internal app {{appName}} (version {{version}}) expired on {{notAfter}}: the app no longer opens on the devices. Publish a version signed again."
+        }
+      },
+      "os_catalog": {
+        "stale": {
+          "title": "Apple OS release catalog not synchronized",
+          "message": "The catalog of Apple OS releases has not been synchronized from GDMF for more than {{hours}} hours (last error: {{code}}): campaigns use the previous catalog."
+        },
+        "new_release": {
+          "title": "New Apple OS releases",
+          "message": "{{count}} new public Apple OS release(s) in the catalog: {{releases}}."
+        }
+      },
+      "os_update": {
+        "campaign_auto_paused": {
+          "title": "OS update campaign paused automatically",
+          "message": "The OS update campaign {{name}} was paused: {{failed}} of the {{devices}} device(s) of ring {{position}} failed to update. Check the failures, then resume or cancel the campaign."
+        },
+        "ring_awaiting_approval": {
+          "title": "Ring of an OS update campaign waiting for a start",
+          "message": "Ring {{position}} of the OS update campaign {{name}} reached its thresholds but was not started automatically: it now has {{devices}} device(s), {{planned}} in the approved plan. Start it by hand."
         }
       }
     },
@@ -4314,6 +4355,12 @@
     "invalidRequest": "The request is not valid.",
     "crossTenantBatch": "One request acts on one tenant only.",
     "tenantFrozen": "The commands of this tenant are frozen.",
+    "osCampaignInvalid": "The OS update campaign is not valid.",
+    "osCampaignNotFound": "OS update campaign not found.",
+    "osCampaignNotDraft": "The OS update campaign is no longer a draft.",
+    "osCampaignAwaitingApproval": "The launch of this OS update campaign awaits an approval: it cannot be changed or deleted meanwhile.",
+    "osCampaignNameTaken": "An OS update campaign of this name is in progress.",
+    "osCampaignRingNotStartable": "This ring of the campaign cannot be started now.",
     "commandRefused": "The command cannot be sent to this device.",
     "locationDisabledByPrivacy": "The privacy profile of this device's ownership does not allow locating it.",
     "clientApproverRequired": "A designated client approver of the tenant must examine this request, never the provider's side: designate one first.",
@@ -4612,7 +4659,14 @@
     "unsupportedMediaType": "This type of file is not accepted",
     "unsupportedPlatform": "The app is for neither iPhone nor iPad",
     "versionExists": "This file is a version already",
-    "versionNotNewer": "The versionCode of this APK must be above the one of the published version."
+    "versionNotNewer": "The versionCode of this APK must be above the one of the published version.",
+    "osCampaignStateInvalid": "The campaign is not in a state that allows this action",
+    "osCampaignDeviceNotFound": "This device is not in the campaign",
+    "osCatalogNotJson": "The file is not JSON.",
+    "osCatalogInvalid": "The file is not a GDMF catalog.",
+    "osFamilyInvalid": "Unknown OS family.",
+    "platformAdminRequired": "Platform administrators only.",
+    "invalidQuery": "Invalid filter."
   },
   "deviceEnrollment": {
     "title": "Device enrollment",
@@ -6414,7 +6468,8 @@
         "app_icons_orphaned": "Icons of applications no longer installed",
         "android_inbox": "Android events applied",
         "backups": "Backups",
-        "smart_group_memberships": "Entries and exits of the dynamic groups"
+        "smart_group_memberships": "Entries and exits of the dynamic groups",
+        "os_adoption_snapshots": "Daily snapshots of the adoption of OS versions"
       }
     },
     "notice": {
@@ -8500,6 +8555,249 @@
       "allowAdminDesc": "An Obliwatch analyst who is a platform administrator here may send action requests on every tenant. Off: refused; analysts act through a tenant account.",
       "confirmAllowAdmin": "A platform administrator sees every tenant: through Obliwatch, their requests will reach every tenant that accepts action requests. Continue?",
       "obligateHint": "Obligarth declares to Obligate what it accepts from Obliwatch. Validate these rules on the Delegation page of Obligate (second factor): until then, Obliwatch cannot call Obligarth."
+    }
+  },
+  "osUpdates": {
+    "title": "Updates",
+    "subtitle": "The OS versions of the fleet, the update campaigns of the Apple devices, and the catalog of Apple releases.",
+    "tabs": {
+      "adoption": "Adoption",
+      "campaigns": "Campaigns",
+      "catalog": "Catalog"
+    },
+    "adoption": {
+      "allPlatforms": "All platforms",
+      "allGroups": "All groups",
+      "group": "Group",
+      "total_one": "{{count}} enrolled device",
+      "total_other": "{{count}} enrolled devices",
+      "version": "Version",
+      "devices": "Devices",
+      "share": "Share",
+      "status": "Status",
+      "gap": "Gap with the latest supported",
+      "upToDate": "Up to date",
+      "latest": "Latest",
+      "unknownModel": "Model not in the catalog",
+      "unknownVersion": "Unknown version",
+      "major": "Version {{major}}",
+      "empty": "No enrolled device.",
+      "behind_one": "{{count}} behind (up to {{gap}} releases, latest {{latest}})",
+      "behind_other": "{{count}} behind (up to {{gap}} releases, latest {{latest}})"
+    },
+    "trend": {
+      "title": "Trend over 90 days",
+      "description": "Share of the devices per major version, {{days}} days",
+      "restricted": "The history covers the whole tenant: it is shown only to those who see every device.",
+      "empty": "No snapshot yet: the first one is taken during the night."
+    },
+    "android": {
+      "byVersion": "Android versions",
+      "patchAge": "Age of the security patch",
+      "patchDays": "{{range}} days",
+      "patchUnknown": "Not reported",
+      "updateStatus": "System update status",
+      "statusNone": "Not reported",
+      "status": {
+        "UPDATE_STATUS_UNKNOWN": "Unknown",
+        "UP_TO_DATE": "Up to date",
+        "UNKNOWN_UPDATE_AVAILABLE": "Update available",
+        "SECURITY_UPDATE_AVAILABLE": "Security update available",
+        "OS_UPDATE_AVAILABLE": "OS update available"
+      }
+    },
+    "campaigns": {
+      "name": "Name",
+      "target": "Target",
+      "state": "State",
+      "progress": "Progress",
+      "updatedAt": "Changed",
+      "empty": "No campaign yet.",
+      "halted": "Halted",
+      "back": "Campaigns",
+      "ring": "Ring",
+      "deadline": "Deadline",
+      "startedAt": "Started"
+    },
+    "campaignStates": {
+      "draft": "Draft",
+      "scheduled": "Scheduled",
+      "running": "Running",
+      "paused": "Paused",
+      "completed": "Completed",
+      "cancelled": "Cancelled"
+    },
+    "ringStates": {
+      "pending": "Pending",
+      "active": "Active",
+      "completed": "Completed",
+      "skipped": "Skipped"
+    },
+    "catalog": {
+      "lastSuccess": "Last synchronization",
+      "lastAttempt": "Last attempt",
+      "lastError": "Last error",
+      "never": "Never",
+      "noError": "None",
+      "import": "Import a GDMF file",
+      "imported": "Catalog imported: {{upserted}} releases, {{withdrawn}} withdrawn",
+      "showWithdrawn": "Show the withdrawn releases",
+      "version": "Version",
+      "build": "Build",
+      "set": "Set",
+      "posted": "Published",
+      "expires": "Expires",
+      "devices": "Supported devices",
+      "empty": "No release in the catalog for this family.",
+      "withdrawn": "Withdrawn",
+      "setPublic": "Public",
+      "setAsset": "Asset (MDM)",
+      "expired": "Expired {{date}}",
+      "errorCodes": {
+        "gdmf_http": "Apple answered HTTP {{status}}",
+        "gdmf_tls_refused": "Certificate chain refused",
+        "gdmf_root_mismatch": "Pinned root does not match",
+        "gdmf_not_json": "Answer is not JSON",
+        "gdmf_bad_format": "Unexpected format",
+        "gdmf_empty": "Empty catalog refused",
+        "gdmf_redirect": "Redirect refused",
+        "gdmf_refused": "Catalog refused",
+        "gdmf_timeout": "Timed out",
+        "gdmf_network": "Network error",
+        "gdmf_too_large": "Answer too large",
+        "gdmf_circuit_open": "Paused after repeated failures",
+        "gdmf_unexpected": "Unexpected error"
+      }
+    },
+    "wizard": {
+      "addRing": "Add a ring",
+      "alreadyUpdated_one": "{{count}} already up to date",
+      "alreadyUpdated_other": "{{count}} already up to date",
+      "approvalSent": "Approval request sent: a second approver must accept the launch.",
+      "autoAdvance": "Start the next ring by itself",
+      "autoAdvanceHint": "Once the observation is over and enough devices of the ring are updated.",
+      "chosen": "Chosen",
+      "deadlineOffset": "Deadline (days after the start)",
+      "deadlineTime": "Deadline time (device local, HH:MM)",
+      "detailsUrl": "Details link (optional, https)",
+      "devices": "Devices",
+      "eligible_one": "{{count}} eligible",
+      "eligible_other": "{{count}} eligible",
+      "eligibleOne": "Eligible",
+      "expiryWarning": "This release expires before the latest deadline of the plan: the devices of the last rings would not be served.",
+      "failureRatio": "Failures that pause (%)",
+      "groups": "Groups",
+      "launchHint": "The launch asks for your second factor; a large campaign is sent to a second approver instead.",
+      "majorWarning": "Most of the fleet runs iOS {{major}}: this campaign changes the major version.",
+      "minGraceDays": "Minimum delay for a latecomer (days)",
+      "name": "Name",
+      "next": "Save and continue",
+      "noSmartGroups": "No dynamic group in this tenant.",
+      "previewTotal": "{{touched}} device(s) will be updated, out of {{fleet}} enrolled.",
+      "previous": "Previous",
+      "remainder": "The rest of the fleet",
+      "remainderHint": "Every eligible device that no earlier ring takes, resolved when the ring starts.",
+      "removeRing": "Remove the ring",
+      "ringName": "Ring name",
+      "ringNameRequired": "Every ring needs a name.",
+      "ringWithoutTarget": "Ring {{position}} has no target.",
+      "smartGroups": "Dynamic groups",
+      "soakDays": "Observation (days)",
+      "startAuto": "Automatic",
+      "startManual": "By hand",
+      "startMode": "Start",
+      "steps": {
+        "launch": "Launch",
+        "preview": "Preview",
+        "rings": "Rings",
+        "schedule": "Deadlines",
+        "version": "Version"
+      },
+      "successRatio": "Updated to advance (%)",
+      "thresholds": "Thresholds",
+      "timeInvalid": "A deadline time must be HH:MM.",
+      "title": "New campaign",
+      "urlInvalid": "The details link must start with https://",
+      "version": "Target version (iOS)",
+      "versionRequired": "Give a name and choose a version."
+    },
+    "detail": {
+      "all": "All",
+      "approvalSent": "Approval request #{{id}} sent",
+      "cancelConfirm": "The campaign ends for good and its declarations are withdrawn. Continue?",
+      "cancelled": "Campaign cancelled",
+      "deadlineOffset": "D+{{days}} {{time}}",
+      "deleteConfirm": "Delete this draft?",
+      "detailsLink": "Details",
+      "device": "Device",
+      "deviceRow": "Campaign / deadline",
+      "devices": "Devices",
+      "excludeConfirm": "Exclude {{device}} from the campaign?",
+      "excluded": "Device excluded",
+      "filterReason": "Reason",
+      "filterState": "State",
+      "haltConfirm": "The update declaration is withdrawn from every device at its next synchronisation and the campaign is paused. Continue?",
+      "halted": "Declarations withdrawn",
+      "lastStatus": "Last status",
+      "nextPage": "Next page",
+      "noDevice": "No device.",
+      "page": "Page {{page}} of {{pages}}",
+      "pauseReason": {
+        "failure_threshold": "Paused: too many failures",
+        "manual": "Paused by hand",
+        "tenant_frozen": "Paused: tenant frozen"
+      },
+      "paused": "Campaign paused",
+      "previousPage": "Previous page",
+      "reason": "Reason",
+      "resumed": "Campaign resumed",
+      "ringBar": "{{updated}} of {{members}} updated",
+      "ringStarted": "Ring started",
+      "rings": "Rings",
+      "version": "Version"
+    },
+    "states": {
+      "waiting": "Waiting",
+      "ineligible": "Ineligible",
+      "excluded": "Excluded",
+      "scheduled": "Scheduled",
+      "acknowledged": "Acknowledged",
+      "downloading": "Downloading",
+      "prepared": "Prepared",
+      "installing": "Installing",
+      "failed": "Failed",
+      "updated": "Updated",
+      "overdue": "Overdue",
+      "left": "Left"
+    },
+    "reasons": {
+      "platform": "Other platform",
+      "user_enrollment": "User Enrollment",
+      "os_below_17": "Below iOS 17 (unsupervised, or below iOS 15)",
+      "ddm_inactive": "Declarative management inactive",
+      "type_unsupported": "Device type not supported",
+      "model_unsupported": "Model not supported",
+      "downgrade": "Already on this version or later",
+      "release_expired": "Release expired before the deadline",
+      "other_campaign": "In another campaign",
+      "policy_enforcement": "Update enforced by a policy",
+      "declaration_invalid": "Declaration refused by the device",
+      "install_failed": "Installation failed",
+      "command_error": "Update command refused by the device",
+      "command_expired": "Update command expired"
+    },
+    "actions": {
+      "cancel": "Cancel the campaign",
+      "delete": "Delete",
+      "edit": "Continue the draft",
+      "exclude": "Exclude",
+      "export": "Export (CSV)",
+      "halt": "Emergency stop",
+      "launch": "Launch the campaign",
+      "newCampaign": "New campaign",
+      "pause": "Pause",
+      "resume": "Resume",
+      "startRing": "Start ring {{name}}"
     }
   }
 }

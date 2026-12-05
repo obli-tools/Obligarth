@@ -111,6 +111,14 @@ export const APPLE_ALERTS = {
   'ddm.secret_in_declaration': { scope: 'master', severity: 'critical', title: 'Secret in a declaration', message: 'A declaration of {provider} carried a secret and was refused.' },
   'ddm.declaration_conflict': { scope: 'master', severity: 'critical', title: 'Declarations in conflict', message: 'Two declarations of {provider} share the identifier {identifier}: neither is served.' },
   // A warning in lab; critical outside lab (P0-13 T11, D8: ops.watch and the enrollment raise it so, the instance is not ready).
+  // The catalog of Apple OS releases (P0-8 T2): no successful synchronization from GDMF for 48 hours (mode gdmf only).
+  'os_catalog.stale': { scope: 'master', severity: 'warning', title: 'Apple OS release catalog not synchronized', message: 'The catalog of Apple OS releases has not been synchronized from GDMF for more than {hours} hours (last error: {code}): campaigns use the previous catalog.' },
+  // The catalog of Apple OS releases (P0-8 §4, optional): public releases added by a synchronization or an import.
+  'os_catalog.new_release': { scope: 'master', severity: 'info', title: 'New Apple OS releases', message: '{count} new public Apple OS release(s) in the catalog: {releases}.' },
+  // The OS update campaigns (P0-8 T6): the campaign step paused a campaign on its failure ratio, or could not start the
+  // next ring by itself (larger than the approved plan beyond the tolerance and the thresholds: it waits for a click).
+  'os_update.campaign_auto_paused': { scope: 'tenant', severity: 'warning', title: 'OS update campaign paused automatically', message: 'The OS update campaign {name} was paused: {failed} of the {devices} device(s) of ring {position} failed to update. Check the failures, then resume or cancel the campaign.' },
+  'os_update.ring_awaiting_approval': { scope: 'tenant', severity: 'warning', title: 'Ring of an OS update campaign waiting for a start', message: 'Ring {position} of the OS update campaign {name} reached its thresholds but was not started automatically: it now has {devices} device(s), {planned} in the approved plan. Start it by hand.' },
   'signing.identity_missing': { scope: 'master', severity: 'warning', title: 'Profile signing identity missing', message: 'apple-edge holds no usable profile signing identity (none imported, or expired): enrollment profiles are served unsigned, or refused when signed profiles are required. Import one with the command apple-edge signing-identity import.' },
 } as const satisfies Record<string, AppleAlertDef>;
 

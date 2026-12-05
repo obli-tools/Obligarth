@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import toast from 'react-hot-toast';
 import { Layers } from 'lucide-react';
-import type { DeviceDeclarationsView, DeviceStatusItemView } from '@obligarth/shared';
+import { Link } from 'react-router-dom';
+import type { AppleDeviceOsUpdateCampaign, DeviceDeclarationsView, DeviceStatusItemView } from '@obligarth/shared';
 import { appleApi } from '@/api/apple.api';
 import { isStepUpHandled } from '@/api/client';
 import { Button } from '@/components/common/Button';
@@ -11,10 +12,12 @@ import { formatDateTime } from '@/components/mdm/PlatformIcon';
 import { InfoCard, InfoRow, InfoRows } from '@/components/mdm/ui/InfoCard';
 import { apiErrorMessage, trCode } from '@/utils/apiError';
 import { Flag } from './Flag';
+import { Pill } from '@/components/mdm/apps/appsUi';
+import { STATE_TONE, stateLabel } from '@/components/mdm/updates/CampaignDeviceTable';
 
 // Declarative management: the set the engine serves and whether the device fetched it, the declarations and their
 // state, the status items the device reports — the known ones translated (passcode, software update), the others
-// folded with their raw value.
+// folded with their raw value. One line names the active OS update campaign of the device and its deadline (P0-8).
 
 type KnownKey = 'passcodePresent' | 'passcodeCompliant' | 'pendingVersion' | 'installState';
 const KNOWN: Array<{ item: string; key: KnownKey; fallback: string }> = [
@@ -43,7 +46,9 @@ function rawValue(v: unknown): string {
   return String(v);
 }
 
-export function DdmCard({ deviceId, enabled, canSync, className }: { deviceId: number; enabled: boolean; canSync: boolean; className?: string }) {
+export function DdmCard({ deviceId, enabled, canSync, className, osUpdateCampaign }: {
+  deviceId: number; enabled: boolean; canSync: boolean; className?: string; osUpdateCampaign?: AppleDeviceOsUpdateCampaign | null;
+}) {
   const { t } = useTranslation();
   const [view, setView] = useState<DeviceDeclarationsView | null>(null);
   const [items, setItems] = useState<DeviceStatusItemView[]>([]);
@@ -111,6 +116,18 @@ export function DdmCard({ deviceId, enabled, canSync, className }: { deviceId: n
                 {view.declarations.length}
                 {invalid > 0 && <span className="ml-2 text-red-400">{t('deviceSummary.ddm.invalid', { count: invalid }) || `${invalid} invalid`}</span>}
                 {view.fetchedAt && <span className="ml-2 text-[11px] text-text-muted">{t('deviceSummary.ddm.fetchedAt', { at: formatDateTime(view.fetchedAt) }) || `fetched ${formatDateTime(view.fetchedAt)}`}</span>}
+              </span>
+            )}
+          />
+        )}
+        {osUpdateCampaign && (
+          <InfoRow
+            label={t('osUpdates.detail.deviceRow') || 'Campaign / deadline'}
+            value={(
+              <span className="inline-flex flex-wrap items-center gap-1.5" data-testid="ddm-os-campaign">
+                <Link to={`/updates/campaigns/${encodeURIComponent(osUpdateCampaign.uuid)}`} className="text-accent hover:underline break-all">{osUpdateCampaign.name}</Link>
+                <Pill tone={STATE_TONE[osUpdateCampaign.deviceState as keyof typeof STATE_TONE] ?? 'gray'}>{stateLabel(t, osUpdateCampaign.deviceState)}</Pill>
+                <span className="text-[11px] text-text-muted">{osUpdateCampaign.deadlineLocal ? osUpdateCampaign.deadlineLocal.replace('T', ' ').slice(0, 16) : '—'}</span>
               </span>
             )}
           />

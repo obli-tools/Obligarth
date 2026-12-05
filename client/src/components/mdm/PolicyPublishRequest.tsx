@@ -24,7 +24,7 @@ interface StoredChange {
 }
 export interface PolicyPublishPayload {
   kind?: 'version' | 'assignments' | 'group_move' | 'group_delete' | 'smart_group_rule' | 'smart_group_delete' | 'smart_group_release'
-    | 'device_facts' | string;
+    | 'device_facts' | 'os_campaign_launch' | 'os_campaign_ring_start' | string;
   policyId?: number; version?: number;
   changes?: StoredChange[];
   base?: Array<{ policyId?: number; version?: number }>;
@@ -36,6 +36,10 @@ export interface PolicyPublishPayload {
   deviceId?: number; patch?: Record<string, unknown>;
   smartGroups?: { entered?: number[]; left?: number[] };
   impact?: StoredImpact;
+  /** An OS update campaign (P0-8): its launch, or the start of one of its rings, with the plan approved at the launch. */
+  campaignUuid?: string; campaignName?: string; targetVersion?: string; targetBuild?: string | null;
+  position?: number; ringName?: string; size?: number; planned?: number;
+  plan?: { rings?: Array<{ position?: number; eligible?: number }>; devicesTouched?: number; fleet?: number } | null;
 }
 
 export const POLICY_PUBLISH_REQUEST_TYPE = 'mdm_policy_publish';
@@ -59,6 +63,8 @@ export function PolicyPublishSummary({ payload }: { payload: unknown }) {
   const keys = Array.isArray(impact.keys) ? impact.keys : [];
   const changes = Array.isArray(p.changes) ? p.changes : [];
   const reasons = Array.isArray(impact.reasons) ? impact.reasons : [];
+  // A campaign carries its plan, not the counters of a policy preview.
+  const osCampaign = p.kind === 'os_campaign_launch' || p.kind === 'os_campaign_ring_start';
   const target = (c: StoredChange): string => (c.targetScope === 'tenant' ? (t('mdm.assignments.wholeTenant') || 'Whole tenant')
     : `${trCode(`mdm.assignments.scope.${c.targetScope}`, String(c.targetScope ?? ''))} #${c.targetId}`);
 
@@ -129,6 +135,30 @@ export function PolicyPublishSummary({ payload }: { payload: unknown }) {
           )}
         </div>
       )}
+      {(p.kind === 'os_campaign_launch' || p.kind === 'os_campaign_ring_start') && (
+        <div className="text-text-primary" data-testid="approval-os-campaign">
+          <p>
+            {p.kind === 'os_campaign_launch'
+              ? (t('approvals.publish.osCampaignLaunch') || 'Launch of the OS update campaign')
+              : (t('approvals.publish.osCampaignRingStart', { position: num(p.position), name: p.ringName ?? '' }) || `Start of ring ${num(p.position)} ${p.ringName ?? ''} of the OS update campaign`)}{' '}
+            <Link to={`/updates/campaigns/${encodeURIComponent(String(p.campaignUuid ?? ''))}`} className="text-accent hover:underline">{p.campaignName || p.campaignUuid}</Link>
+          </p>
+          <p className="text-text-secondary">
+            {t('approvals.publish.osCampaignTarget') || 'Target version'}: <span className="font-mono">{p.targetVersion}{p.targetBuild ? ` (${p.targetBuild})` : ''}</span>
+          </p>
+          {p.kind === 'os_campaign_ring_start' && (
+            <p className="text-text-secondary">
+              {t('approvals.publish.osCampaignRingSize', { size: num(p.size), planned: num(p.planned) }) || `${num(p.size)} device(s) now, ${num(p.planned)} in the approved plan`}
+            </p>
+          )}
+          {Array.isArray(p.plan?.rings) && p.plan.rings.length > 0 && (
+            <p className="text-text-secondary">
+              {t('approvals.publish.osCampaignPlan', { touched: num(p.plan.devicesTouched), fleet: num(p.plan.fleet) }) || `Plan: ${num(p.plan.devicesTouched)} device(s) of ${num(p.plan.fleet)}`}
+              {': '}<span className="font-mono">{p.plan.rings.map((r) => `${num(r.position)}: ${num(r.eligible)}`).join(' · ')}</span>
+            </p>
+          )}
+        </div>
+      )}
       {changes.length > 0 && (
         <div>
           <p className="text-text-primary">{t('approvals.publish.assignments', { count: changes.length }) || `${changes.length} change(s) of assignments`}</p>
@@ -154,7 +184,7 @@ export function PolicyPublishSummary({ payload }: { payload: unknown }) {
       )}
 
       {/* 2. The counters of the preview the request was filed with */}
-      <div className="flex flex-wrap gap-1.5">
+      {!osCampaign && <div className="flex flex-wrap gap-1.5">
         <Counter label={t('mdm.impact.devicesTouched') || 'Devices touched'} value={num(impact.devicesTouched)} />
         <Counter label={t('mdm.impact.devicesInScope') || 'Devices in scope'} value={num(impact.devicesInScope)} />
         <Counter label={t('mdm.impact.devicesAdded') || 'Start receiving it'} value={num(impact.devicesAdded)} />
@@ -164,7 +194,7 @@ export function PolicyPublishSummary({ payload }: { payload: unknown }) {
         <Counter label={t('mdm.impact.kioskLockChanges') || 'Kiosk lock changes'} value={num(impact.artifacts?.kioskLockChanges)} tone="text-red-400" />
         <Counter label={t('mdm.impact.fleetSize') || 'Enrolled fleet'} value={num(impact.fleetSize)} />
         {num(impact.conflicts) > 0 && <Counter label={t('approvals.publish.conflicts') || 'Conflicts'} value={num(impact.conflicts)} tone="text-red-400" />}
-      </div>
+      </div>}
       {reasons.length > 0 && (
         <p className="text-text-secondary">
           {t('approvals.publish.why') || 'A second approver is required because'}: {reasons.map((r) => approvalReasonLabel(t, r as ImpactApprovalReason)).join('; ')}

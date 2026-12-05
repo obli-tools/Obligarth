@@ -69,6 +69,10 @@ export const SocketEvents = {
   MCP_AUTHORIZATION_CHANGED:   'MCP_AUTHORIZATION_CHANGED',
   MCP_KEY_NEW_NETWORK:         'MCP_KEY_NEW_NETWORK',
 
+  // OS update campaigns (P0-8 §4): one or more campaigns of the tenant changed (state, ring, device counts), to the
+  // tenant room; payload OsUpdateChangedEvent { campaignUuids: string[] } (ids only, the client reloads).
+  OS_UPDATE_CHANGED:           'OS_UPDATE_CHANGED',
+
   // Client → Server
   DEVICE_SUBSCRIBE:       'DEVICE_SUBSCRIBE',
   DEVICE_UNSUBSCRIBE:     'DEVICE_UNSUBSCRIBE',

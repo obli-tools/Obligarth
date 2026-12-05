@@ -4,7 +4,12 @@ import { assertNotifyTarget } from './ssrfGuard';
 
 // =============================================================================
 // Outbound HTTP client of the brain towards a public API (P0-7 T2: the App Store metadata providers).
-// Common extract that P0-8 T1 will complete (circuit breaker, pinned certificate authority); kept minimal here:
+// Common extract, completed by P0-8 T2 (the GDMF catalog of Apple OS releases) with two opt-in options:
+//   - `ca`: a pinned certificate authority, the only root the TLS connection accepts (no other chain, the default
+//     store not consulted); absent: the default store, as before;
+//   - `circuit`: a minimal circuit breaker per host (after `failures` consecutive network or timeout errors, the host
+//     is refused without any network access for `openMs`); absent: no breaker, as before.
+// The rest:
 //   - GET only, JSON answers;
 //   - HTTPS only, the host checked against the caller's allow-list (refused before any network access);
 //   - the existing SSRF guard (ssrfGuard.ts assertNotifyTarget, policy 'public'): the name resolved once, every
@@ -22,15 +27,38 @@ import { assertNotifyTarget } from './ssrfGuard';
 export const OUTBOUND_DEFAULT_TIMEOUT_MS = 5_000;
 export const OUTBOUND_DEFAULT_MAX_BYTES = 1024 * 1024;
 
-export type OutboundErrorKind = 'invalidUrl' | 'insecure' | 'hostRefused' | 'ssrf' | 'timeout' | 'tooLarge' | 'network' | 'badJson';
+export type OutboundErrorKind = 'invalidUrl' | 'insecure' | 'hostRefused' | 'ssrf' | 'timeout' | 'tooLarge' | 'network' | 'badJson'
+  | 'circuitOpen';
 
 export class OutboundError extends Error {
   readonly kind: OutboundErrorKind;
-  constructor(kind: OutboundErrorKind, message: string) {
+  /** The code of the underlying error when known (a TLS refusal: SELF_SIGNED_CERT_IN_CHAIN, UNABLE_TO_VERIFY_LEAF_SIGNATURE ...). */
+  readonly code: string | null;
+  constructor(kind: OutboundErrorKind, message: string, code: string | null = null) {
     super(message);
     this.kind = kind;
+    this.code = code;
     this.name = 'OutboundError';
   }
+}
+
+/** The code of an error or of its causes (undici wraps the socket error in `cause`). */
+function causeCode(err: unknown): string | null {
+  let e: unknown = err;
+  for (let depth = 0; e && depth < 4; depth++) {
+    const code = (e as { code?: unknown }).code;
+    if (typeof code === 'string' && /^[A-Z0-9_]{1,64}$/.test(code)) return code;
+    e = (e as { cause?: unknown }).cause;
+  }
+  return null;
+}
+
+// ── Circuit breaker (opt-in, per host, in memory) ──────────────────────────────────────────────────────────────────
+const circuits = new Map<string, { failures: number; openUntil: number }>();
+
+/** Unit tests and the bench: forget the state of every breaker. */
+export function resetOutboundCircuitsForTests(): void {
+  circuits.clear();
 }
 
 export function isOutboundError(err: unknown): err is OutboundError {
@@ -50,7 +78,7 @@ export interface OutboundResponse {
 export interface OutboundTransport {
   /** The addresses the connection is pinned to, screened by the SSRF guard (throws when refused). */
   resolve(url: URL): Promise<Array<{ address: string; family: number }>>;
-  get(url: URL, init: { headers: Record<string, string>; signal: AbortSignal; addresses: Array<{ address: string; family: number }> | null }): Promise<OutboundResponse>;
+  get(url: URL, init: { headers: Record<string, string>; signal: AbortSignal; addresses: Array<{ address: string; family: number }> | null; ca?: string | Buffer }): Promise<OutboundResponse>;
 }
 
 export const undiciTransport: OutboundTransport = {
@@ -65,7 +93,9 @@ export const undiciTransport: OutboundTransport = {
         else callback(null, addresses[0].address, addresses[0].family);
       }
       : undefined;
-    const dispatcher = new Agent(pinned ? { connect: { lookup: pinned } } : {});
+    // A pinned authority replaces the default store: only a chain up to this root is accepted.
+    const connect = { ...(pinned ? { lookup: pinned } : {}), ...(init.ca ? { ca: init.ca } : {}) };
+    const dispatcher = new Agent(Object.keys(connect).length ? { connect } : {});
     let res: Awaited<ReturnType<typeof undiciFetch>>;
     try {
       res = await undiciFetch(url, { method: 'GET', headers: init.headers, redirect: 'manual', signal: init.signal, dispatcher });
@@ -101,6 +131,10 @@ export interface OutboundGetOptions {
   headers?: Record<string, string>;
   /** Laboratory only (see above): http and the loopback admitted, no SSRF screening. */
   lab?: boolean;
+  /** The pinned certificate authority (PEM): the only root accepted for the TLS connection. Absent: default store. */
+  ca?: string | Buffer;
+  /** Circuit breaker of the host (see above). Absent: none. */
+  circuit?: { failures: number; openMs: number };
   /** Unit tests only. */
   transport?: OutboundTransport;
 }
@@ -136,6 +170,29 @@ export async function outboundGetJson(rawUrl: string, o: OutboundGetOptions): Pr
   const host = url.hostname.toLowerCase();
   if (!o.allowedHosts.map((h) => h.toLowerCase()).includes(host)) throw new OutboundError('hostRefused', `host not allowed: ${host}`);
   const transport = o.transport ?? undiciTransport;
+  if (o.circuit) {
+    const c = circuits.get(host);
+    if (c && c.openUntil > Date.now()) throw new OutboundError('circuitOpen', `circuit open for ${host}`);
+  }
+  try {
+    const out = await outboundGetJsonInner(url, o, transport);
+    if (o.circuit) circuits.delete(host);
+    return out;
+  } catch (err) {
+    if (o.circuit && isOutboundError(err) && (err.kind === 'network' || err.kind === 'timeout')) {
+      const c = circuits.get(host) ?? { failures: 0, openUntil: 0 };
+      c.failures += 1;
+      if (c.failures >= o.circuit.failures) {
+        c.openUntil = Date.now() + o.circuit.openMs;
+        c.failures = 0;
+      }
+      circuits.set(host, c);
+    }
+    throw err;
+  }
+}
+
+async function outboundGetJsonInner(url: URL, o: OutboundGetOptions, transport: OutboundTransport): Promise<OutboundJsonResult> {
   const timeoutMs = o.timeoutMs ?? OUTBOUND_DEFAULT_TIMEOUT_MS;
   const maxBytes = o.maxBytes ?? OUTBOUND_DEFAULT_MAX_BYTES;
   const signal = AbortSignal.timeout(timeoutMs);
@@ -151,10 +208,10 @@ export async function outboundGetJson(rawUrl: string, o: OutboundGetOptions): Pr
   }
   let res: OutboundResponse;
   try {
-    res = await transport.get(url, { headers: { accept: 'application/json', ...(o.headers ?? {}) }, signal, addresses });
+    res = await transport.get(url, { headers: { accept: 'application/json', ...(o.headers ?? {}) }, signal, addresses, ...(o.ca ? { ca: o.ca } : {}) });
   } catch (err) {
     if (timedOut(err)) throw new OutboundError('timeout', `no answer within ${timeoutMs} ms`);
-    throw new OutboundError('network', (err as Error)?.message ?? 'network error');
+    throw new OutboundError('network', (err as Error)?.message ?? 'network error', causeCode(err));
   }
   const retryAfterMs = parseRetryAfter(res.header('retry-after'));
   if (res.status >= 300 && res.status < 400) {

@@ -1,9 +1,10 @@
 import type { Knex } from 'knex';
 import { requestEndUserResolution } from '../policies/triggers';
 import { requestGroupEvaluation } from '../groups/triggers';
-import { OWNERSHIPS, SMART_GROUP_LIMITS } from '@obligarth/shared';
+import { OS_UPDATE_LIMITS, OWNERSHIPS, SMART_GROUP_LIMITS } from '@obligarth/shared';
 import { retentionCutoff, retentionDays, unenrolledRetentionDays } from '../../privacy/retention';
 import { ICON_FAILED_DAYS } from './pngIcon';
+import { adoptionCutoffDay } from '../updates/adoption';
 
 // =============================================================================
 // Retention rules of the data model (docs: modele-donnees-mdm §5.5, EX-17,
@@ -29,7 +30,9 @@ import { ICON_FAILED_DAYS } from './pngIcon';
 //     kept 30 days: it is not asked again meanwhile); an icon (or its
 //     absence) whose app no device of the tenant has, untouched for 90 days;
 //   - smart_group_membership_log: entries and exits of the dynamic groups older
-//     than 90 days (P0-5 D7: a fixed duration, no category of the tenant).
+//     than 90 days (P0-5 D7: a fixed duration, no category of the tenant);
+//   - os_adoption_snapshots: the daily snapshots of the adoption of OS versions
+//     older than 400 days (P0-8 T3: OS_UPDATE_LIMITS.adoptionRetentionDays, fixed).
 // The record of a device past its retention_until is NOT one of these rules:
 // a record is deleted only after its enrollments were purged at apple-edge
 // (integration §13.3), which no generic caller can do. The retention job
@@ -197,4 +200,21 @@ export const mdmRetentionRules: readonly MdmRetentionRule[] = Object.freeze([
       return ids.length ? trx('smart_group_membership_log').where({ tenant_id: tenantId }).whereIn('id', ids).del() : 0;
     },
   },
+  {
+    name: 'os_adoption_snapshots',
+    description: `Daily snapshots of the adoption of OS versions older than ${OS_UPDATE_LIMITS.adoptionRetentionDays} days (fixed)`,
+    async purge(trx, tenantId, now, limit) {
+      const cutoff = adoptionCutoffDay(now);
+      // The primary key has no id: a slice is a set of (day, platform, bucket), the oldest days first.
+      const res = await trx.raw(`
+        DELETE FROM os_adoption_snapshots s USING (
+          SELECT o.tenant_id, o.day, o.platform, o.bucket FROM os_adoption_snapshots o
+           WHERE o.tenant_id = :tenantId AND o.day < :cutoff
+           ORDER BY o.day ASC LIMIT :limit) due
+         WHERE s.tenant_id = due.tenant_id AND s.day = due.day AND s.platform = due.platform AND s.bucket = due.bucket`,
+      { tenantId, cutoff, limit }) as { rowCount: number | null };
+      return Number(res.rowCount ?? 0);
+    },
+  },
 ]);
+

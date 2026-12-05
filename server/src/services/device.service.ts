@@ -471,6 +471,18 @@ class DeviceService {
         };
         if (typeof sec.FDE_Enabled === 'boolean') a.security.fdeEnabled = sec.FDE_Enabled;
       }
+      // The active OS update campaign of the device (P0-8): one indexed read of its active row (at most one).
+      const osu = await db('os_update_campaign_devices as cd')
+        .join('os_update_campaigns as c', function joinCampaign() {
+          this.on('c.tenant_id', '=', 'cd.tenant_id').andOn('c.id', '=', 'cd.campaign_id');
+        })
+        .where({ 'cd.tenant_id': deviceTenant, 'cd.device_id': id, 'cd.active': true })
+        .first('c.uuid', 'c.name', 'c.state', 'cd.state as device_state',
+          db.raw(`to_char(cd.deadline_local, 'YYYY-MM-DD"T"HH24:MI:SS') AS deadline_local`)) as
+        { uuid: string; name: string; state: string; device_state: string; deadline_local: string | null } | undefined;
+      a.osUpdateCampaign = osu
+        ? { uuid: osu.uuid, name: osu.name, state: osu.state, deviceState: osu.device_state, deadlineLocal: osu.deadline_local ?? null }
+        : null;
       detail.apple = a;
     }
     return detail;

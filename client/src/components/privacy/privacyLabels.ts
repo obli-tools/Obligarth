@@ -59,6 +59,7 @@ const FIXED_FALLBACK: Record<RetentionFixedKey, string> = {
   ade_removed_devices: 'Devices removed from Apple Business', notification_log: 'Notification log', live_alerts: 'Live alerts',
   app_icons_orphaned: 'Icons of applications no longer installed', android_inbox: 'Android events applied', backups: 'Backups',
   smart_group_memberships: 'Entries and exits of the dynamic groups',
+  os_adoption_snapshots: 'Daily snapshots of the adoption of OS versions',
 };
 export const fixedLabel = (key: RetentionFixedKey): string => trCode(`privacy.retention.fixed.${key}`, FIXED_FALLBACK[key] ?? key);
 

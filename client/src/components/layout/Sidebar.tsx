@@ -30,6 +30,7 @@ import {
   KeyRound,
   X,
   MapPin,
+  RefreshCw,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { anonymize } from '@/utils/anonymize';
@@ -483,6 +484,8 @@ export function Sidebar({ variant = 'default', onRequestClose }: SidebarProps = 
     // Policies: any member reads them (writing needs mdm.policies.manage); the Notifications tab of the page
     // stays for administrators.
     { label: t('nav.policies'),                   path: '/policies',   icon: <ScrollText size={18} /> },
+    // Updates (P0-8): any member reads the adoption, the campaigns and the catalog (writing needs mdm.updates.manage).
+    { label: t('nav.osUpdates') || 'Updates',      path: '/updates',    icon: <RefreshCw size={18} /> },
     // Apps (lot C4): any member reads the catalog (writing needs mdm.apps.manage).
     { label: t('nav.apps', 'Apps'),               path: '/apps',       icon: <AppWindow size={18} /> },
     // The Android bridge agent (agent-pont-android §7): any member reads its devices (the API checks each capability).

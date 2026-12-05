@@ -14,6 +14,9 @@ import { DeviceListPage } from '@/pages/DeviceListPage';
 import { DeviceSummaryPage } from '@/pages/DeviceSummaryPage';
 import { PoliciesPage } from '@/pages/PoliciesPage';
 import { AppsPage } from '@/pages/AppsPage';
+import { OsUpdatesPage } from '@/pages/OsUpdatesPage';
+import { OsUpdateCampaignPage } from '@/pages/OsUpdateCampaignPage';
+import { CampaignWizard } from '@/components/mdm/updates/CampaignWizard';
 import { PolicyEditorPage } from '@/pages/PolicyEditorPage';
 import { EndUsersPage } from '@/pages/EndUsersPage';
 import { SitesPage } from '@/pages/SitesPage';
@@ -81,6 +84,11 @@ export default function App() {
  {/* Policies: any member reads them; writing needs mdm.policies.manage (checked by the pages and the server). */}
  <Route path="/policies" element={<PoliciesPage />} />
  <Route path="/policies/:id" element={<PolicyEditorPage />} />
+ {/* Updates (P0-8): any member reads them; writing needs mdm.updates.manage (checked by the pages and the server). */}
+ <Route path="/updates" element={<OsUpdatesPage />} />
+ <Route path="/updates/campaigns/new" element={<CampaignWizard />} />
+ <Route path="/updates/campaigns/:uuid/edit" element={<CampaignWizard />} />
+ <Route path="/updates/campaigns/:uuid" element={<OsUpdateCampaignPage />} />
  {/* Apps (lot C4): any member reads the catalog; writing needs mdm.apps.manage (checked by the page and the server). */}
  <Route path="/apps" element={<AppsPage />} />
  {/* The Android bridge agent (agent-pont-android §7): any member reads; the API checks each capability. */}

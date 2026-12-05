@@ -1,6 +1,6 @@
 import type { Knex } from 'knex';
 import {
-  RETENTION_CATEGORIES, RETENTION_LOWERING_DELAY_DAYS, SMART_GROUP_LIMITS, isRetentionCategory, retentionChanges, retentionValueErrors,
+  RETENTION_CATEGORIES, RETENTION_LOWERING_DELAY_DAYS, SMART_GROUP_LIMITS, OS_UPDATE_LIMITS, isRetentionCategory, retentionChanges, retentionValueErrors,
   type RetentionCategory, type RetentionCategoryDto, type RetentionFixedDto, type RetentionPendingRequestDto, type RetentionPolicyDto,
 } from '@obligarth/shared';
 import { audit } from '../audit';
@@ -56,6 +56,7 @@ export function fixedRetentions(): RetentionFixedDto[] {
     { key: 'live_alerts', value: LIVE_ALERT_RETENTION_DAYS, unit: 'days' },
     { key: 'backups', value: backupRetentionDays(), unit: 'days' },
     { key: 'smart_group_memberships', value: SMART_GROUP_LIMITS.membershipLogDays, unit: 'days' },
+    { key: 'os_adoption_snapshots', value: OS_UPDATE_LIMITS.adoptionRetentionDays, unit: 'days' },
   ];
 }
 

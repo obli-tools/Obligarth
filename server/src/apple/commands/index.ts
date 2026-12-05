@@ -15,7 +15,7 @@ import { registerCommandJobs } from './submit';
 // The MDM command queue (docs: integration-apple-edge §8; modele-donnees-mdm
 // §6): what registerAppleModule registers of it, before anything starts and
 // without I/O.
-//   catalogue   the 23 command types of the MVP (catalog.ts)
+//   catalogue   the 23 command types of the MVP, and ScheduleOSUpdate (P0-8 T9) (catalog.ts)
 //   jobs        submission, cancellation, held commands, relaunches, expiry
 //   guard       the guarded MDM actions (erase, lock, lost mode, removal from
 //               management) and their MDM execution

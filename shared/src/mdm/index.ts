@@ -44,3 +44,5 @@ export * from './smartGroups';
 export * from './remote';
 // Sites (lot P1-SITE): where a device is, the values its file templates read, the import.
 export * from './sites';
+// OS update campaigns (P0-8 §5): catalog of releases, campaigns in rings, adoption.
+export * from './osUpdates';

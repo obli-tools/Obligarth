@@ -55,6 +55,7 @@ import { registerAppRemovedHook } from './apple/reconcile';
 import { applyManagedApps } from './apps/delivery';
 import { licenseGate, onLicenseOperationFinal, onLicenseTokenSynced, releaseDeviceLicenses } from './apps/licensing';
 import { onUnenrollCleanup } from '../apple/devices/jobs';
+import { osUpdatesRoutes, registerOsUpdatesModule } from './updates';
 
 // =============================================================================
 // MDM DATA MODEL — its hooks into the core's registries (docs:
@@ -122,6 +123,8 @@ export function registerMdmModule(): void {
   registerDownloadUrlKeySecretName();
   registerMetricsCollector('mdm.app-downloads', () => downloadMetricsFamilies());
   registerPolicyJobs();
+  // P0-8: the OS update campaigns (T2: the catalog of Apple OS releases, its synchronization job and its audit action).
+  registerOsUpdatesModule();
   // The onboarding of a device (§10.4; registry by channel, lot AN-P): its policies are resolved, in the tenant's
   // context. Apple (apple.device-onboard): once its identity certificate is known, the artifacts settled before its
   // new cycle reset first. Android (android.policies.push-device, until the device is attached to its own policy):
@@ -263,6 +266,8 @@ export function createMdmRouter(): Router {
   router.use('/smart-groups', smartGroupRoutes);
   router.use('/', policyRoutes);
   router.use('/', appRoutes);
+  // P0-8 T2: /os-releases (the catalog of Apple OS releases) and its import by a platform administrator.
+  router.use('/', osUpdatesRoutes);
   // The self-service of a device (P0-7 T4): /devices/:id/self-service, the device resolved by the devices' rule.
   router.use('/', selfServiceRoutes);
   router.use('/', deviceRoutes);

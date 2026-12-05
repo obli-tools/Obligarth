@@ -250,7 +250,9 @@ export function retentionChanges(inForce: Readonly<Record<RetentionCategory, num
 export type RetentionFixedKey = 'enrollment_sessions' | 'enrollment_tokens' | 'inventory_commands' | 'ade_removed_devices'
   | 'notification_log' | 'live_alerts' | 'app_icons_orphaned' | 'android_inbox' | 'backups'
   // P0-5 T4 (D7): the journal of the memberships of the dynamic groups
-  | 'smart_group_memberships';
+  | 'smart_group_memberships'
+  // P0-8 T3: the daily snapshots of the adoption of OS versions
+  | 'os_adoption_snapshots';
 
 export interface RetentionFixedDto {
   key: RetentionFixedKey;

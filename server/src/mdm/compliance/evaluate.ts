@@ -15,7 +15,12 @@ import { reasonCodesOf } from '../../integrations/obliwatch/rules';
 //   passcode              a passcode policy is applied, and the device reports
 //                         no passcode, or one that does not comply
 //   os_update_overdue     an enforced update whose deadline passed more than
-//                         24 hours ago, the OS still below its target
+//                         24 hours ago, the OS still below its target: the
+//                         enforcement.specific of a policy, or the device's
+//                         active row of an OS update campaign (P0-8 T6:
+//                         campaign running or paused, not withdrawn, the row
+//                         with a deadline, not updated / excluded / left /
+//                         ineligible; campaignEnforcementsOf)
 //   stale                 no contact beyond the tenant's threshold, or none at
 //                         all 24 hours after the enrollment
 //   supervision_required  a company device with personal use (COPE) found not
@@ -91,6 +96,24 @@ export function evaluateCompliance(f: ComplianceFacts, now: Date): ComplianceVer
 }
 
 const PASSCODE_ARTIFACTS = ['ddm:obg.cfg.pol-passcode.settings', 'profile:tools.obli.obligarth.p.mobiledevice.passwordpolicy'];
+/** The states of a campaign row whose deadline no longer binds the device (P0-8). */
+const CAMPAIGN_NOT_ENFORCED = ['updated', 'excluded', 'left', 'ineligible'];
+
+/** The enforcements of the active rows of OS update campaigns, by device (pure): target version and deadline
+ *  (TargetLocalDateTime, ISO without a time zone), as a policy's enforcement.specific gives them. */
+export function campaignEnforcementsOf(rows: ReadonlyArray<{ device_id: number | string; target_version: string | null; deadline_local: string | null }>):
+  Map<number, Array<{ targetOsVersion: string; targetLocalDateTime: string }>> {
+  const out = new Map<number, Array<{ targetOsVersion: string; targetLocalDateTime: string }>>();
+  for (const r of rows) {
+    if (!r.target_version || !r.deadline_local) continue;
+    const id = Number(r.device_id);
+    const list = out.get(id) ?? [];
+    list.push({ targetOsVersion: r.target_version, targetLocalDateTime: r.deadline_local });
+    out.set(id, list);
+  }
+  return out;
+}
+
 const ENFORCEMENT_PREFIX = 'ddm:obg.cfg.pol-softwareupdate.enforcement.specific';
 
 const parse = <T>(v: unknown, fallback: T): T => {
@@ -154,6 +177,14 @@ export async function evaluateDevices(trx: Knex.Transaction, tenantId: number, d
     ? (await trx('mdm_artifacts').where({ tenant_id: tenantId }).whereIn('hash', enforced).select('hash', 'body') as Array<{ hash: string; body: unknown }>)
       .map((b) => [b.hash.trim(), b.body])
     : []);
+  // The enforced updates of the OS update campaigns (P0-8 T6): the active rows of the live devices, one read.
+  const campaignRows = await trx('os_update_campaign_devices as cd')
+    .join('os_update_campaigns as c', function joinC() { this.on('c.id', '=', 'cd.campaign_id').andOn('c.tenant_id', '=', 'cd.tenant_id'); })
+    .where({ 'cd.tenant_id': tenantId, 'cd.active': true, 'c.enforcement_withdrawn': false }).whereRaw('cd.device_id = ANY (?::int[])', [live])
+    .whereIn('c.state', ['running', 'paused']).whereNotNull('cd.deadline_local').whereNotIn('cd.state', CAMPAIGN_NOT_ENFORCED)
+    .select('cd.device_id', 'c.target_version', trx.raw(`to_char(cd.deadline_local, 'YYYY-MM-DD"T"HH24:MI:SS') AS deadline_local`)) as
+    Array<{ device_id: number; target_version: string; deadline_local: string }>;
+  const campaignOf = campaignEnforcementsOf(campaignRows);
   const byDevice = new Map<number, typeof artifacts>();
   for (const a of artifacts) {
     const list = byDevice.get(Number(a.device_id));
@@ -173,7 +204,8 @@ export async function evaluateDevices(trx: Knex.Transaction, tenantId: number, d
       .filter((a) => a.artifact_key.startsWith(ENFORCEMENT_PREFIX) && a.desired_hash !== null && a.state !== 'removing' && a.state !== 'removed')
       .map((a) => (parse<{ Payload?: Record<string, unknown> }>(bodies.get(String(a.desired_hash).trim()), {}).Payload ?? {}))
       .filter((p) => typeof p.TargetOSVersion === 'string' && typeof p.TargetLocalDateTime === 'string')
-      .map((p) => ({ targetOsVersion: p.TargetOSVersion as string, targetLocalDateTime: p.TargetLocalDateTime as string }));
+      .map((p) => ({ targetOsVersion: p.TargetOSVersion as string, targetLocalDateTime: p.TargetLocalDateTime as string }))
+      .concat(campaignOf.get(id) ?? []);
     const verdict = evaluateCompliance({
       enrollmentState: d.enrollment_state, ownership: d.ownership, supervised: !!d.supervised, osVersion: d.os_version ?? null,
       lastCheckinAt: date(d.last_checkin_at), enrolledAt: date(d.enrolled_at), configState: d.config_state,

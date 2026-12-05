@@ -80,6 +80,17 @@ export interface AppleDeviceDetail {
                    profiles: string | null; certificates: string | null };
   info?: AppleDeviceInfoView;
   security?: AppleDeviceSecurityView;
+  /** The active OS update campaign of the device (P0-8): its campaign, the state of the device in it and its local
+   *  deadline (YYYY-MM-DDTHH:MM:SS, read in the device's time zone). Null when the device is in no active campaign. */
+  osUpdateCampaign?: AppleDeviceOsUpdateCampaign | null;
+}
+
+export interface AppleDeviceOsUpdateCampaign {
+  uuid: string;
+  name: string;
+  state: string;
+  deviceState: string;
+  deadlineLocal: string | null;
 }
 
 /** The record of one device (GET /api/mdm/devices/:id). */

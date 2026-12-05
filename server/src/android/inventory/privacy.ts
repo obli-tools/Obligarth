@@ -52,6 +52,23 @@ const PATCH_LEVEL = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_APPS = 2_000;
 const SYSTEM_SOURCES = new Set(['SYSTEM_APP_FACTORY_VERSION', 'SYSTEM_APP_UPDATED_VERSION']);
 const packageOf = (v: unknown): string | null => { const p = str(v, 255); return p && PACKAGE.test(p) ? p : null; };
+/** SoftwareInfo.systemUpdateInfo.updateStatus of AMAPI (P0-8 T3: the adoption of OS versions). Not personal data:
+ *  kept for every ownership; a value outside this list is dropped. */
+export const SYSTEM_UPDATE_STATUSES = ['UPDATE_STATUS_UNKNOWN', 'UP_TO_DATE', 'UNKNOWN_UPDATE_AVAILABLE', 'SECURITY_UPDATE_AVAILABLE', 'OS_UPDATE_AVAILABLE'] as const;
+const UPDATE_STATUS_SET = new Set<string>(SYSTEM_UPDATE_STATUSES);
+// RFC 3339 (AMAPI Timestamp): a date, a time with an optional fraction (up to nanoseconds), Z or an offset.
+const RFC3339 = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d{1,9})?(Z|[+-](\d{2}):(\d{2}))$/;
+const rfc3339 = (v: unknown): string | null => {
+  const s = str(v, 40);
+  const m = s ? RFC3339.exec(s) : null;
+  if (!s || !m) return null;
+  const [y, mo, d, hh, mi, ss] = m.slice(1, 7).map(Number);
+  const day = new Date(Date.UTC(y, mo - 1, d));
+  // A real calendar date and time (no 30 February, no 25:00).
+  if (day.getUTCFullYear() !== y || day.getUTCMonth() !== mo - 1 || day.getUTCDate() !== d) return null;
+  if (hh > 23 || mi > 59 || ss > 59 || (m[9] !== undefined && (Number(m[9]) > 23 || Number(m[10]) > 59))) return null;
+  return s;
+};
 
 /** The inventory of a Device for its ownership and the tenant's rules. */
 export function filterInventory(device: Record<string, unknown>, ownership: string, rules?: AndroidPrivacyRules): FilteredInventory {
@@ -66,6 +83,12 @@ export function filterInventory(device: Record<string, unknown>, ownership: stri
     const v = str(sw[k], 120);
     if (v) softwareInfo[k] = v;
   }
+  // systemUpdateInfo flattened (P0-8 T3): the status from a closed list, the time it was received as RFC 3339.
+  const sui = obj(sw.systemUpdateInfo);
+  const updateStatus = str(sui.updateStatus, 40);
+  if (updateStatus && UPDATE_STATUS_SET.has(updateStatus)) softwareInfo.systemUpdateStatus = updateStatus;
+  const received = rfc3339(sui.updateReceivedTime);
+  if (received) softwareInfo.systemUpdateReceivedTime = received;
   let hardwareInfo: Record<string, string> | null = null;
   if (company) {
     hardwareInfo = {};
