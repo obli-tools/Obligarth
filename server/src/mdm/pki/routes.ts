@@ -241,6 +241,9 @@ export function createPkiRouter(): Router {
   router.post('/issuances/:id/confirm-revoked', manage, h(async (req, res) => {
     const tenantId = req.tenantId!;
     const id = issuanceId(req.params.id);
+    // Another tenant's or an unknown certificate: 404 first, before any audit intent is opened.
+    const known = await db('credential_issuances').where({ tenant_id: tenantId, id }).first('id') as { id: string } | undefined;
+    if (!known) throw new AppError(404, 'Certificate not found', 'issuanceNotFound');
     const out = await audit.withIntent({
       tenantId, action: 'pki.certificate_revoked', target: { type: 'credential_issuance', id }, details: { manual: true },
     }, await audit.fromRequest(req, tenantId),
