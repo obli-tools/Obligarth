@@ -1,4 +1,4 @@
-import type { Ownership, PayloadRefSpec } from '@obligarth/shared';
+import { CREDENTIAL_ITEM_TYPE, type Ownership, type PayloadRefSpec } from '@obligarth/shared';
 
 // =============================================================================
 // Local overlay of the Apple schema (docs: modele-donnees-mdm §7.3), versioned
@@ -34,10 +34,13 @@ const VPN_SECRET = 'policy.vpn_shared_secret';
 // the profile holds {"$payloadRef": "<item id>"}, an item of the same version; the referenced payload is embedded in
 // the same profile (a companion, compile.ts) and the marker becomes its PayloadUUID at the rendering (render.ts). A
 // PKCS #12 referenced this way is no longer delivered alone (no second copy of its private key); a root or a PKCS #1
-// still is. SCEP and ACME are planned for P0-3 (shown greyed by the picker until then).
+// still is. Lot P0-3 (T4): an identity key may also name a credential.identity item (a template of dynamic
+// certificates): the compilation embeds its SCEP or ACME payload as the companion. An anchor key may name it too, for
+// the anchors of its template (the CA of the connector, the extra anchor), each a root companion.
 const PKCS12 = 'com.apple.security.pkcs12';
 const IDENTITY_REF: PayloadRefSpec = { accepts: [PKCS12] };
-const ANCHOR_REFS: PayloadRefSpec = { accepts: ['com.apple.security.root', 'com.apple.security.pkcs1'], many: true };
+const CREDENTIAL_IDENTITY_REF: PayloadRefSpec = { accepts: [PKCS12, CREDENTIAL_ITEM_TYPE] };
+const ANCHOR_REFS: PayloadRefSpec = { accepts: ['com.apple.security.root', 'com.apple.security.pkcs1', CREDENTIAL_ITEM_TYPE], many: true };
 const SMIME_REFS: Record<string, PayloadRefSpec> = { SMIMESigningCertificateUUID: IDENTITY_REF, SMIMEEncryptionCertificateUUID: IDENTITY_REF };
 
 /** The keys of a VPN holding secrets, at the same paths in the per-app VPN (com.apple.vpn.managed.applayer), whose
@@ -55,10 +58,12 @@ export const APPLE_OVERLAY: Record<string, TypeOverlay> = {
     secretKeys: { Password: 'policy.wifi_password', 'EAPClientConfiguration.UserPassword': 'policy.eap_password',
       ProxyPassword: 'policy.proxy_password' },
     payloadRefs: {
-      PayloadCertificateUUID: { accepts: [PKCS12], planned: ['com.apple.security.scep', 'com.apple.security.acme'] },
+      PayloadCertificateUUID: CREDENTIAL_IDENTITY_REF,
       'EAPClientConfiguration.PayloadCertificateAnchorUUID': ANCHOR_REFS,
     } },
-  'com.apple.vpn.managed': { instanceKey: 'UserDefinedName', secretKeys: VPN_SECRET_KEYS },
+  'com.apple.vpn.managed': { instanceKey: 'UserDefinedName', secretKeys: VPN_SECRET_KEYS,
+    payloadRefs: { 'VPN.PayloadCertificateUUID': CREDENTIAL_IDENTITY_REF, 'IKEv2.PayloadCertificateUUID': CREDENTIAL_IDENTITY_REF,
+      'IPSec.PayloadCertificateUUID': CREDENTIAL_IDENTITY_REF } },
   'com.apple.security.pkcs12': { instanceKey: 'PayloadCertificateFileName',
     secretKeys: { Password: 'policy.pkcs12_password', PayloadContent: 'policy.pkcs12_identity' } },
   'com.apple.security.root': { instanceKey: 'PayloadCertificateFileName' },
@@ -71,7 +76,7 @@ export const APPLE_OVERLAY: Record<string, TypeOverlay> = {
   // (item.instance). The identity (Certificate, a PKCS #12 as data) and the passwords are secrets.
   'com.apple.eas.account': { merge: 'collection',
     secretKeys: { Password: 'policy.eas_password', Certificate: 'policy.eas_identity', CertificatePassword: 'policy.eas_identity_password' },
-    payloadRefs: { PayloadCertificateUUID: IDENTITY_REF, ...SMIME_REFS } },
+    payloadRefs: { PayloadCertificateUUID: CREDENTIAL_IDENTITY_REF, ...SMIME_REFS } },
   'com.apple.mail.managed': { merge: 'collection',
     secretKeys: { IncomingPassword: 'policy.mail_password', OutgoingPassword: 'policy.mail_password' },
     payloadRefs: SMIME_REFS },
@@ -88,7 +93,7 @@ export const APPLE_OVERLAY: Record<string, TypeOverlay> = {
   'com.apple.domains': { merge: 'keyed' },
   // Lot P0-2, tranche T7. The encrypted DNS: several payloads per profile (multiple), none of whose keys names one (the
   // server URL or name depends on the protocol): a collection whose instance the editor names (item.instance).
-  'com.apple.dnsSettings.managed': { merge: 'collection', payloadRefs: { 'DNSSettings.PayloadCertificateUUID': IDENTITY_REF } },
+  'com.apple.dnsSettings.managed': { merge: 'collection', payloadRefs: { 'DNSSettings.PayloadCertificateUUID': CREDENTIAL_IDENTITY_REF } },
   // The global HTTP proxy (one per device, atomic by its schema: multiple false): its password in the vault.
   'com.apple.proxy.http.global': { secretKeys: { ProxyPassword: 'policy.proxy_password' } },
   // The per-app VPN: one per VPNUUID (the identifier the apps name: AppleAppOptions.vpnUuid → Attributes.VPNUUID), the
@@ -98,6 +103,14 @@ export const APPLE_OVERLAY: Record<string, TypeOverlay> = {
   'com.apple.notificationsettings': { merge: 'atomic' },
   'com.apple.configuration.softwareupdate.settings': {
     secretKeys: { 'Beta.OfferPrograms.Program.Token': 'policy.raw_secret', 'Beta.RequireProgram.Token': 'policy.raw_secret' } },
+  // Lot P0-3 (T4): the identity of a template of dynamic certificates (synthetic, catalog.ts), one per template, named
+  // by it. Referenced, it is the companion of the payload naming it; alone, a profile that carries only the identity.
+  [CREDENTIAL_ITEM_TYPE]: { merge: 'collection', instanceKey: 'templateId' },
+  // Lot P0-3 (T9): the identity of a declaration names a credential.identity item; the compilation puts the identifier of
+  // its DDM asset (obg.ast.pki-…, served by the provider pki) in place of the reference. Several per device (the editor
+  // names the instance). The Exchange and Mail account declarations stay greyed (not offered): their accounts would also
+  // need user-password assets.
+  'com.apple.configuration.security.identity': { merge: 'collection', payloadRefs: { CredentialAssetReference: { accepts: [CREDENTIAL_ITEM_TYPE] } } },
   // Settings items left for their qualification (CFG-08): per-app items (one artifact per item, not per app),
   // Shared iPad (v2), macOS only, superseded by a declaration, options of the activation lock.
   'setting.ApplicationAttributes': { disabled: true },
@@ -152,4 +165,6 @@ export const OFFERED_TYPES: ReadonlySet<string> = new Set([
   'com.apple.proxy.http.global',
   'com.apple.vpn.managed.applayer',
   'com.apple.notificationsettings',
+  // Lot P0-3, tranche T9: the identity declaration, its credential delivered as a DDM asset (iOS 17 and later).
+  'com.apple.configuration.security.identity',
 ]);

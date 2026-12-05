@@ -90,6 +90,9 @@ export type ApprovalRequestType = 'batch_command' | 'device_uninstall' | 'vault_
   // 'restricted', and a change of the settings of the remote assistance (P0-15 §4.6, D16; remote/approvals.ts).
   | 'remote_session'
   | 'remote_settings_change'
+  // The rotation of an internal certificate authority or the retirement of an active one the tenant's matrix holds at
+  // 'restricted' (P0-3 §4.6; mdm/pki/guards.ts).
+  | 'pki'
   // A write of the sites that changes what the bridge agent renders, beyond the publication thresholds or held at
   // 'restricted' by the matrix (lot P1-SITE, action sites.apply; sites/guard.ts).
   | 'site_write';

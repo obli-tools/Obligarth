@@ -3,6 +3,8 @@ module github.com/MeeJay/Obligarth/apple-edge
 go 1.26.0
 
 require (
+	github.com/fxamacker/cbor/v2 v2.10.0
+	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/go-kit/kit v0.4.0
 	github.com/lib/pq v1.12.3
 	github.com/micromdm/nanodep v0.7.1-0.20260916033501-0901b8c5c4cd
@@ -13,6 +15,12 @@ require (
 	github.com/smallstep/pkcs7 v0.2.3
 	github.com/smallstep/scep v0.0.0-20241223071629-a37a330173bc
 	golang.org/x/net v0.60.0
+	software.sslmate.com/src/go-pkcs12 v0.8.0
+)
+
+require (
+	github.com/x448/float16 v0.8.4 // indirect
+	golang.org/x/crypto v0.57.0 // indirect
 )
 
 require (

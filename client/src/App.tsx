@@ -24,6 +24,7 @@ import { SiteDetailPage } from '@/pages/SiteDetailPage';
 import { DeviceEnrollmentPage } from '@/pages/DeviceEnrollmentPage';
 import { PrivacyPage } from '@/pages/PrivacyPage';
 import { IntegrationsPage } from '@/pages/IntegrationsPage';
+import { CertificatesPage } from '@/pages/CertificatesPage';
 import { SupervisionPage } from '@/pages/SupervisionPage';
 import { GroupDetailPage } from '@/pages/GroupDetailPage';
 import { GroupEditPage } from '@/pages/GroupEditPage';
@@ -145,6 +146,10 @@ export default function App() {
   <Route path="/integrations" element={<IntegrationsPage />} />
   {/* The zero-touch portal of Google, embedded (android-amapi §10.5, lot AN-C2): its path is the parentFrameUrl. */}
   <Route path="/enrollment/android/zero-touch" element={<AndroidZeroTouchPage />} />
+ </Route>
+ {/* Dynamic certificates (P0-3 §6): authorities, templates, issued certificates (settings or mdm.certificates.manage). */}
+ <Route element={<ProtectedRoute requiredCapabilities={['settings', 'mdm.certificates.manage']} />}>
+  <Route path="/certificates" element={<CertificatesPage />} />
  </Route>
  {/* Device enrollment: profiles, links, invitations, sessions (mdm.enrollment.manage). */}
  {/* Android apps (lot AN-E): managed Google Play iframes, catalog and managed configuration (mdm.apps.manage). */}

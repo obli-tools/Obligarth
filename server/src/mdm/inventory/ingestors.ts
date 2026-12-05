@@ -433,6 +433,13 @@ export function certificateFacts(der: Buffer): { sha256: string; commonName: str
   }
 }
 
+/** What the issuances of the credential templates read of a CertificateList (lot P0-3, T5: the certificate of an
+ *  outside CA is recognised from it), in the transaction of the ingestion. */
+export type CertificateListHook = (trx: Knex.Transaction, tenantId: number, deviceId: number,
+  certificates: Array<NonNullable<ReturnType<typeof certificateFacts>> & { isIdentity: boolean }>) => Promise<void>;
+let certificateListHook: CertificateListHook | null = null;
+export function registerCertificateListHook(fn: CertificateListHook | null): void { certificateListHook = fn; }
+
 /** CertificateList (§5.3, deferred): replaces the 'certificate_list' set; the DER is read, never kept. */
 export async function ingestCertificateList(trx: Knex.Transaction, tenantId: number, deviceId: number,
   certificates: Array<{ data: Buffer; isIdentity?: boolean }>, occurredAt: Date): Promise<IngestOutcome> {
@@ -440,11 +447,13 @@ export async function ingestCertificateList(trx: Knex.Transaction, tenantId: num
   if (!f) return 'no_device';
   if (!after(occurredAt, f.last.certificates)) return 'stale';
   const seen = new Set<string>();
+  const reported: Parameters<CertificateListHook>[3] = [];
   for (const c of Array.isArray(certificates) ? certificates : []) {
     if (!Buffer.isBuffer(c?.data) || c.data.length > 64 * 1024) continue;
     const facts = certificateFacts(c.data);
     if (!facts || seen.has(facts.sha256)) continue;
     seen.add(facts.sha256);
+    reported.push({ ...facts, isIdentity: c.isIdentity === true });
     await trx('device_certificates').insert({
       tenant_id: tenantId, device_id: deviceId, sha256: facts.sha256, common_name: facts.commonName, subject: facts.subject,
       issuer: facts.issuer, serial_hex: facts.serialHex, not_before: facts.notBefore, not_after: facts.notAfter,
@@ -457,6 +466,7 @@ export async function ingestCertificateList(trx: Knex.Transaction, tenantId: num
   if (seen.size) del.whereNotIn('sha256', [...seen]);
   await del.del();
   await trx('apple_devices').where({ tenant_id: tenantId, device_id: deviceId }).update({ last_certificates_at: occurredAt, updated_at: new Date() });
+  if (certificateListHook) await certificateListHook(trx, tenantId, deviceId, reported);
   return 'applied';
 }
 

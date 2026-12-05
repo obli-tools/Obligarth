@@ -1,7 +1,8 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Lock } from 'lucide-react';
-import type { CollectedField, DeviceCertificateView, DeviceProfileView } from '@obligarth/shared';
+import type { CollectedField, CredentialIssuanceState, DeviceCertificateView, DeviceProfileView } from '@obligarth/shared';
+import { IssuanceStatePill } from '@/components/pki/pkiUi';
 import { mdmApi } from '@/api/mdm.api';
 import { formatDate, formatDateTime } from '@/components/mdm/PlatformIcon';
 import { apiErrorMessage } from '@/utils/apiError';
@@ -140,6 +141,16 @@ export function DeviceCertificatesTab({ deviceId, collected, lastAt }: { deviceI
                   {(c.isMdmIdentity || c.isIdentity) && (
                     <span className="mt-0.5 inline-block px-1.5 py-0.5 rounded bg-accent/10 text-accent">
                       {c.isMdmIdentity ? (t('mdm.inventory.mdmIdentity') || 'Management identity') : (t('mdm.inventory.identity') || 'Identity')}
+                    </span>
+                  )}
+                  {c.issuanceId && (
+                    // A certificate issued from a template of the tenant (P0-3 §6): the badge, the template, the state.
+                    <span className="mt-0.5 ml-1 inline-flex flex-wrap items-center gap-1" data-testid="device-cert-issued-by-obligarth">
+                      <span className="px-1.5 py-0.5 rounded bg-accent/10 text-accent">{t('pki.issuances.issuedByObligarth') || 'Issued by Obligarth'}</span>
+                      {c.templateLabel && (
+                        <span className="px-1.5 py-0.5 rounded bg-bg-tertiary text-text-secondary">{t('mdm.inventory.credentialTemplate', { label: c.templateLabel }) || c.templateLabel}</span>
+                      )}
+                      {c.issuanceState && <IssuanceStatePill state={c.issuanceState as CredentialIssuanceState} />}
                     </span>
                   )}
                 </td>

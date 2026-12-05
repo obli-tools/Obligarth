@@ -13,7 +13,9 @@ import { isPolicyVariable, isSecretRef, type JsonValue, type PolicyVariable } fr
 // =============================================================================
 
 export type RenderErrorCode = 'variable_unresolved' | 'secret_unavailable' | 'secret_invalid' | 'secret_in_declaration'
-  | 'invalid_value' | 'forbidden_payload' | 'too_deep';
+  | 'invalid_value' | 'forbidden_payload' | 'too_deep'
+  // Lot P0-3, T4: a credential payload whose issuance has no secret yet; whose template snapshot is missing.
+  | 'credential_pending' | 'credential_unavailable';
 
 /** Why an artifact cannot be rendered for a device. `detail`: a variable or a key name, never a value. */
 export class RenderError extends Error {

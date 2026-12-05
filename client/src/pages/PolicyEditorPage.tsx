@@ -20,6 +20,8 @@ import { SegmentedTabs } from '@/components/common/SegmentedTabs';
 import { ToggleSwitch } from '@/components/common/ToggleSwitch';
 import { AppleItemForm, type RefContext } from '@/components/apple/AppleItemForm';
 import type { PayloadRefCandidate } from '@/components/apple/PayloadRefPicker';
+import { useCredentialTemplates } from '@/components/pki/pkiUi';
+import { CREDENTIAL_ITEM_TYPE } from '@obligarth/shared';
 import { AppleTypePicker, typeTitle } from '@/components/apple/AppleTypePicker';
 import { StateBadge } from '@/components/mdm/DeviceStateBadges';
 import { AssignmentsPanel, announceSubmitOutcome } from '@/components/mdm/Assignments';
@@ -188,12 +190,16 @@ export function PolicyEditorPage() {
 
   const types = useMemo(() => new Map((summary?.types ?? []).map((x) => [x.type, x])), [summary]);
   // The items of the version a reference may name (lot P0-2, tranche T8: references never cross policies).
+  const { templates: credentialTemplates } = useCredentialTemplates();
   const refCandidates = useMemo<PayloadRefCandidate[]>(() => rows.map((r) => {
     const v = r.item.values ?? {};
-    const name = typeof v.PayloadCertificateFileName === 'string' && v.PayloadCertificateFileName ? v.PayloadCertificateFileName
+    // A certificate identity (P0-3) is named by its template.
+    const tplId = r.item.type === CREDENTIAL_ITEM_TYPE && typeof v.templateId === 'string' ? v.templateId.toLowerCase() : null;
+    const tplLabel = tplId ? credentialTemplates.find((x) => x.id.toLowerCase() === tplId)?.label ?? null : null;
+    const name = tplLabel ? tplLabel : typeof v.PayloadCertificateFileName === 'string' && v.PayloadCertificateFileName ? v.PayloadCertificateFileName
       : typeof v.PayloadDisplayName === 'string' && v.PayloadDisplayName ? v.PayloadDisplayName : r.item.instance ?? null;
     return { id: r.item.id, type: r.item.type, name, remove: r.item.remove === true };
-  }), [rows]);
+  }), [rows, credentialTemplates]);
   const titleOfType = useCallback((type: string): string => {
     const x = types.get(type);
     return x ? typeTitle(x) : shortType(type);
@@ -747,8 +753,9 @@ export function PolicyEditorPage() {
   );
 }
 
-function keyLine(k: SchemaKey, secret: boolean): string {
-  return `${k.name}: ${k.type}${k.required ? ' *' : ''}${secret ? ' (secret)' : ''}`;
+/** A key of the type, in the list of its keys; `credential`: the note of a key that takes a certificate identity (P0-3). */
+function keyLine(k: SchemaKey, secret: boolean, credential?: string): string {
+  return `${k.name}: ${k.type}${k.required ? ' *' : ''}${secret ? ' (secret)' : ''}${credential ? ` (${credential})` : ''}`;
 }
 
 /** The form of a type: the one already received, else asked for (once per type for the session); `failed` when it
@@ -898,7 +905,8 @@ function ItemEditor({ row, summary, editable, issues, onChange, onDelete, onAddT
               {keysOpen && (
                 <>
                   <ul className="mt-1 grid gap-x-4 gap-y-0.5 font-mono text-[11px] text-text-secondary sm:grid-cols-2">
-                    {detail.entry.keys.map((k) => <li key={k.name} title={k.title}>{keyLine(k, k.name in detail.secretKeys)}</li>)}
+                    {detail.entry.keys.map((k) => <li key={k.name} title={k.title}>{keyLine(k, k.name in detail.secretKeys,
+                      detail.payloadRefs[k.name]?.accepts.includes(CREDENTIAL_ITEM_TYPE) ? (t('pki.editor.keyLineCredential') || 'dynamic certificate') : undefined)}</li>)}
                   </ul>
                   <p className="mt-1 text-[11px] text-text-muted">
                     {t('policies.editor.keysHint', { secret: '{"$secretValue": "…"}', variables: '{{device.name}}, {{user.email}}' })}

@@ -177,9 +177,21 @@ export async function deviceProfiles(tenantId: number, deviceId: number): Promis
 export async function deviceCertificates(tenantId: number, deviceId: number): Promise<DeviceCertificateView[]> {
   const rows = await db('device_certificates').where({ tenant_id: tenantId, device_id: deviceId })
     .orderByRaw('not_after asc NULLS LAST, sha256 asc') as Array<Record<string, any>>;
-  return rows.map((r) => ({
-    sha256: String(r.sha256).trim(), commonName: r.common_name ?? null, subject: r.subject ?? null, issuer: r.issuer ?? null,
-    serialHex: r.serial_hex ?? null, notBefore: iso(r.not_before), notAfter: iso(r.not_after), isIdentity: !!r.is_identity,
-    isMdmIdentity: !!r.is_mdm_identity, source: r.source, firstSeenAt: iso(r.first_seen_at)!, lastSeenAt: iso(r.last_seen_at)!,
-  }));
+  // The issuance of a credential template each certificate comes from (lot P0-3, T5): matched by its fingerprint, the
+  // latest generation when a certificate was seen by more than one.
+  const shas = rows.map((r) => String(r.sha256).trim());
+  const issued = shas.length ? await db('credential_issuances as i')
+    .join('credential_templates as t', function joinTemplate() { this.on('t.id', '=', 'i.template_id').andOn('t.tenant_id', '=', 'i.tenant_id'); })
+    .where({ 'i.tenant_id': tenantId, 'i.device_id': deviceId }).whereIn('i.cert_sha256', shas)
+    .orderBy('i.generation', 'asc').select('i.id', 'i.cert_sha256', 'i.state', 't.label') as Array<{ id: string; cert_sha256: string; state: string; label: string }> : [];
+  const bySha = new Map(issued.map((i) => [String(i.cert_sha256).trim(), i]));
+  return rows.map((r) => {
+    const i = bySha.get(String(r.sha256).trim());
+    return {
+      sha256: String(r.sha256).trim(), commonName: r.common_name ?? null, subject: r.subject ?? null, issuer: r.issuer ?? null,
+      serialHex: r.serial_hex ?? null, notBefore: iso(r.not_before), notAfter: iso(r.not_after), isIdentity: !!r.is_identity,
+      isMdmIdentity: !!r.is_mdm_identity, source: r.source, firstSeenAt: iso(r.first_seen_at)!, lastSeenAt: iso(r.last_seen_at)!,
+      ...(i ? { issuanceId: String(i.id).toLowerCase(), templateLabel: i.label, issuanceState: i.state } : {}),
+    };
+  });
 }

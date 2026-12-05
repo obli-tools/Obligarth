@@ -1,10 +1,11 @@
 import {
-  APP_MANAGED_DECLARATION, APPLE_APP_OPTION_DEFAULTS, RAW_PROFILE_TYPE, SETTING_TYPE_PREFIX, identifierFits, isSecretRef, variablesOf,
+  APP_MANAGED_DECLARATION, APPLE_APP_OPTION_DEFAULTS, CREDENTIAL_ITEM_TYPE, RAW_PROFILE_TYPE, isPayloadRef, SETTING_TYPE_PREFIX, identifierFits, isSecretRef, variablesOf,
   type ArtifactChannel, type JsonValue,
 } from '@obligarth/shared';
 import { canonicalize, sha256Hex } from '../../apple/ddm/canonical';
 import { payloadRefsOf, type PayloadCompanion } from '../policies/payloadRefs';
 import type { ResolvedSetting } from '../policies/resolver';
+import { pkiAssetIdentifier } from '../pki/asset';
 import type { AppleCatalogView } from './catalog';
 
 // =============================================================================
@@ -51,6 +52,19 @@ import type { AppleCatalogView } from './catalog';
 // the signed URL of its manifest in place of ManifestRef (render.ts, reconcile.ts),
 // so the artifact has variables (rendered per device). Its hash covers the file:
 // a new version published is a new artifact, installed again.
+// A credential.identity item (lot P0-3, T4: a template of dynamic certificates)
+// referenced by an identity key becomes the companion
+//   { PayloadType: 'com.apple.security.scep'|'acme', ref,
+//     credential: { template, snapshot } }
+// whose snapshot (built by the caller from the template and its connector:
+// options.credentialTemplates) holds no secret: the Challenge or the
+// ClientIdentifier is put in at the rendering. Referenced by an anchor key (an
+// array), it brings the anchors of its template, each a root companion of ref
+// '<ref>:anchor:<n>' (anchorOf: <ref>); the rendering puts their UUIDs in place
+// of the marker. Not referenced, it compiles alone: a profile that carries only
+// the identity (and its anchors). The templates cited are credentialRefs
+// (mdm_artifacts.credential_refs); such a profile is always encrypted. The
+// snapshot is in the body, so a template changed is a new artifact.
 // Pure: no database, no logger; the unit tests load it.
 // =============================================================================
 
@@ -58,8 +72,22 @@ import type { AppleCatalogView } from './catalog';
  * Bumped when the form of the compiled bodies changes: every tenant is then resolved again (catalogRelease.ts).
  * 3 (P0-7 T6): the internal apps (ManifestRef). The bodies of the App Store apps, and of everything else, are the same
  * as with 2: the resolution this asks for delivers nothing again.
+ * 4 (P0-3 T4): the credential.identity companions (SCEP, ACME, their anchors). Nothing else changes form.
  */
-export const COMPILER_VERSION = 3;
+export const COMPILER_VERSION = 4;
+
+export const SCEP_PAYLOAD_TYPE = 'com.apple.security.scep';
+export const ACME_PAYLOAD_TYPE = 'com.apple.security.acme';
+const ROOT_PAYLOAD_TYPE = 'com.apple.security.root';
+
+/** What the compilation reads of a credential template (loaded by the caller: mdm/pki/compileFacts.ts). */
+export interface CredentialTemplateCompileFacts {
+  protocol: 'scep' | 'acme';
+  /** The payload's values without any secret (buildScepSnapshot / buildAcmeSnapshot). */
+  snapshot: Record<string, JsonValue>;
+  /** The anchors of the template (the CA of its connector when include_ca_anchor, its extra anchor): base64 DER. */
+  anchors: string[];
+}
 
 export interface CompiledArtifact {
   artifactKey: string;
@@ -75,6 +103,8 @@ export interface CompiledArtifact {
   sources: string[];
   /** Why the artifact cannot be delivered as compiled (codes, never a value); empty: deliverable. */
   problems: string[];
+  /** The credential templates the artifact cites (uuid, lower case, sorted): mdm_artifacts.credential_refs. */
+  credentialRefs: string[];
 }
 
 export interface CompileOptions {
@@ -82,7 +112,51 @@ export interface CompileOptions {
   organization: string;
   /** The device's ownership and management mode (the apps' licence, Removable, takeover); a company device by default. */
   device?: { ownership: string; mode: string };
+  /** The credential templates of the tenant the settings cite (id lower case); absent or missing one: the artifact is
+   *  in error (compile:credential_unavailable). */
+  credentialTemplates?: ReadonlyMap<string, CredentialTemplateCompileFacts>;
 }
+
+/** Where a value references items: directly (an identity key) or as an element of an array (an anchor key). */
+function refSitesOf(value: unknown, out: { identity: Set<string>; anchor: Set<string> }, inArray = false, depth = 0): void {
+  if (depth > MAX_DEPTH || value === null || typeof value !== 'object') return;
+  if (isPayloadRef(value)) {
+    (inArray ? out.anchor : out.identity).add(value.$payloadRef.toLowerCase());
+    return;
+  }
+  if (Array.isArray(value)) for (const v of value) refSitesOf(v, out, true, depth + 1);
+  else for (const v of Object.values(value as Record<string, unknown>)) refSitesOf(v, out, false, depth + 1);
+}
+
+/** A value with each reference marker replaced by the identifier the map gives (unknown markers left as they are). */
+function replaceRefs(value: JsonValue, by: ReadonlyMap<string, string>, depth = 0): JsonValue {
+  if (depth > MAX_DEPTH || value === null || typeof value !== 'object') return value;
+  if (isPayloadRef(value)) return by.get(value.$payloadRef.toLowerCase()) ?? value;
+  if (Array.isArray(value)) return value.map((v) => replaceRefs(v, by, depth + 1));
+  const out: Record<string, JsonValue> = {};
+  for (const [k, v] of Object.entries(value)) out[k] = replaceRefs(v, by, depth + 1);
+  return out;
+}
+
+/** The payload of a credential template, never a secret. */
+function credentialPayload(facts: CredentialTemplateCompileFacts, templateId: string, ref: string | null): Record<string, JsonValue> {
+  return {
+    PayloadType: facts.protocol === 'acme' ? ACME_PAYLOAD_TYPE : SCEP_PAYLOAD_TYPE,
+    ...(ref !== null ? { ref } : {}),
+    credential: { template: templateId, snapshot: facts.snapshot },
+  };
+}
+
+/** The root companions of a template's anchors. */
+function anchorPayloads(facts: CredentialTemplateCompileFacts, base: string, anchorOf: string | null): Array<Record<string, JsonValue>> {
+  return facts.anchors.map((der, n) => ({
+    PayloadType: ROOT_PAYLOAD_TYPE, ref: `${base}:anchor:${n}`, ...(anchorOf !== null ? { anchorOf } : {}),
+    values: { PayloadCertificateFileName: `anchor-${n + 1}.cer`, PayloadContent: { $data: der } },
+  }));
+}
+
+const templateIdOf = (values: Record<string, JsonValue> | undefined): string =>
+  (typeof values?.templateId === 'string' ? values.templateId.toLowerCase() : '');
 
 /** The artifact type of the app channel (mdm_artifacts.artifact_type). */
 export const APP_ARTIFACT_TYPE = 'app.install';
@@ -135,6 +209,7 @@ export function compileApple(effective: ResolvedSetting[], catalog: AppleCatalog
     const type = first.type;
     const entry = catalog.entry(type);
     const problems: string[] = [];
+    const credentialRefs = new Set<string>();
     // The values of the artifact: the keys of a keyed type gathered, else the values of the one item.
     const keyed = first.key !== null;
     const values: Record<string, JsonValue> = {};
@@ -152,7 +227,10 @@ export function compileApple(effective: ResolvedSetting[], catalog: AppleCatalog
     for (const s of settings) for (const c of s.companions ?? []) if (!companionsByRef.has(c.ref)) companionsByRef.set(c.ref, c);
     const companions = [...companionsByRef.values()].sort((a, b) => (a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : 0));
     const refs = payloadRefsOf(values);
-    if (refs.size > 0 || companions.length > 0) {
+    // A declaration may reference credential identities only (lot P0-3, T9): each becomes the identifier of its asset.
+    const ddmCredentialRefs = channel === 'ddm' && companions.length > 0 && companions.every((c) => c.type === CREDENTIAL_ITEM_TYPE)
+      && [...refs].every((r) => companionsByRef.has(r));
+    if ((refs.size > 0 || companions.length > 0) && !ddmCredentialRefs) {
       // Only a profile (not raw) embeds the payloads it references, and every marker must name one of them.
       if (channel !== 'profile' || type === RAW_PROFILE_TYPE || [...refs].some((r) => !companionsByRef.has(r))) problems.push('compile:payload_ref');
     }
@@ -160,7 +238,21 @@ export function compileApple(effective: ResolvedSetting[], catalog: AppleCatalog
     let body: Record<string, JsonValue>;
     let valuesPart: JsonValue = values;
     if (channel === 'ddm') {
-      body = { Type: type, Identifier: identifier, Payload: values };
+      let payload: Record<string, JsonValue> = values;
+      if (ddmCredentialRefs) {
+        // The reference to a credential.identity item becomes the identifier of the DDM asset of its template for this
+        // configuration (provider pki): the template is cited (credential_refs), so an issuance is prepared for it.
+        const assetOf = new Map<string, string>();
+        for (const c of companions) {
+          const templateId = templateIdOf(c.values);
+          if (!templateId) { problems.push('compile:credential_unavailable'); continue; }
+          credentialRefs.add(templateId);
+          if (!options.credentialTemplates?.get(templateId)) problems.push('compile:credential_unavailable');
+          assetOf.set(c.ref, pkiAssetIdentifier(identifier, templateId));
+        }
+        payload = replaceRefs(values, assetOf) as Record<string, JsonValue>;
+      }
+      body = { Type: type, Identifier: identifier, Payload: payload };
       if (secretRefsOf(values).size > 0) problems.push('compile:secret_in_declaration');
     } else if (channel === 'profile' && type === RAW_PROFILE_TYPE) {
       const payloads = Array.isArray(values.payloads) ? values.payloads : [];
@@ -175,9 +267,44 @@ export function compileApple(effective: ResolvedSetting[], catalog: AppleCatalog
         PayloadDisplayName: typeof values.displayName === 'string' && values.displayName ? values.displayName : 'Imported profile',
         PayloadOrganization: options.organization, PayloadContent: content,
       };
+    } else if (channel === 'profile' && type === CREDENTIAL_ITEM_TYPE) {
+      // A credential identity not referenced (lot P0-3, T4): a profile of its own, the identity then its anchors.
+      const templateId = templateIdOf(values);
+      const facts = options.credentialTemplates?.get(templateId);
+      if (templateId) credentialRefs.add(templateId);
+      const content: JsonValue[] = facts ? [credentialPayload(facts, templateId, null), ...anchorPayloads(facts, templateId, null)]
+        : [{ PayloadType: CREDENTIAL_ITEM_TYPE, credential: { template: templateId, snapshot: null } }];
+      if (!facts) problems.push('compile:credential_unavailable');
+      valuesPart = content;
+      body = {
+        PayloadIdentifier: identifier, PayloadDisplayName: entry?.title ?? type, PayloadOrganization: options.organization,
+        PayloadContent: content,
+      };
     } else if (channel === 'profile') {
-      const content: JsonValue[] = [{ PayloadType: type, values },
-        ...companions.map((c) => ({ PayloadType: c.type, ref: c.ref, values: c.values }))];
+      // The credential identities referenced (lot P0-3, T4): their SCEP or ACME payload where an identity key names
+      // them, the root payloads of their anchors where an anchor key does.
+      const sites = { identity: new Set<string>(), anchor: new Set<string>() };
+      refSitesOf(values, sites);
+      const payloads: Array<Record<string, JsonValue>> = [];
+      for (const c of companions) {
+        if (c.type !== CREDENTIAL_ITEM_TYPE) {
+          payloads.push({ PayloadType: c.type, ref: c.ref, values: c.values });
+          continue;
+        }
+        const templateId = templateIdOf(c.values);
+        const facts = options.credentialTemplates?.get(templateId);
+        if (templateId) credentialRefs.add(templateId);
+        if (!facts) { problems.push('compile:credential_unavailable'); continue; }
+        const identity = sites.identity.has(c.ref);
+        if (identity) payloads.push(credentialPayload(facts, templateId, c.ref));
+        if (sites.anchor.has(c.ref)) {
+          // Only anchors and none to give: the marker would name nothing.
+          if (!identity && facts.anchors.length === 0) problems.push('compile:credential_anchor');
+          payloads.push(...anchorPayloads(facts, c.ref, c.ref));
+        }
+      }
+      payloads.sort((a, b) => (String(a.ref) < String(b.ref) ? -1 : String(a.ref) > String(b.ref) ? 1 : 0));
+      const content: JsonValue[] = [{ PayloadType: type, values }, ...payloads];
       if (companions.length) valuesPart = content;      // the companions' secrets and variables count
       body = {
         PayloadIdentifier: identifier, PayloadDisplayName: entry?.title ?? type, PayloadOrganization: options.organization,
@@ -190,7 +317,8 @@ export function compileApple(effective: ResolvedSetting[], catalog: AppleCatalog
     }
     if (!identifierFits(channel, identifier)) problems.push('compile:identifier');
     const secretRefs = [...secretRefsOf(valuesPart)].sort();
-    const encrypt = channel === 'profile' && (type === RAW_PROFILE_TYPE || secretRefs.length > 0);
+    // A credential's Challenge or ClientIdentifier is a secret put in at the delivery: always encrypted.
+    const encrypt = channel === 'profile' && (type === RAW_PROFILE_TYPE || secretRefs.length > 0 || credentialRefs.size > 0);
     let hash: string;
     try {
       hash = artifactHash({ channel, artifactType: type, identifier, body, encrypt });
@@ -202,7 +330,7 @@ export function compileApple(effective: ResolvedSetting[], catalog: AppleCatalog
       artifactKey, channel, artifactType: type, identifier, body, hash, secretRefs, encrypt,
       hasVariables: variablesOf(valuesPart).length > 0,
       sources: settings.map((s) => s.settingKey),
-      problems,
+      problems, credentialRefs: [...credentialRefs].sort(),
     });
   }
   return out.sort((a, b) => (a.artifactKey < b.artifactKey ? -1 : a.artifactKey > b.artifactKey ? 1 : 0));
@@ -256,7 +384,7 @@ export function compileApp(s: ResolvedSetting, options: CompileOptions): Compile
       return null;
     }
     // hasVariables: the URL of the manifest is rendered per device (signed for it).
-    return { artifactKey, channel, artifactType, identifier, body, hash, secretRefs: [], encrypt: false, hasVariables: true, sources: [s.settingKey], problems };
+    return { artifactKey, channel, artifactType, identifier, body, hash, secretRefs: [], encrypt: false, hasVariables: true, sources: [s.settingKey], problems, credentialRefs: [] };
   }
   if (channel === 'app') {
     artifactType = APP_ARTIFACT_TYPE;
@@ -288,6 +416,6 @@ export function compileApp(s: ResolvedSetting, options: CompileOptions): Compile
   }
   return {
     artifactKey, channel, artifactType, identifier, body, hash, secretRefs: [], encrypt,
-    hasVariables: config ? variablesOf(config).length > 0 : false, sources: [s.settingKey], problems,
+    hasVariables: config ? variablesOf(config).length > 0 : false, sources: [s.settingKey], problems, credentialRefs: [],
   };
 }

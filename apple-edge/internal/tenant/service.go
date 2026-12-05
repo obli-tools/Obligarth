@@ -30,6 +30,10 @@ type Service struct {
 	RetireAfter time.Duration
 	PublicBase  string
 	Metrics     *obs.Metrics
+	// FinalCRL, when set, publishes the final CRL of the credential CAs of a
+	// tenant inside the FinalizeRetired transaction, before its keys are
+	// destroyed (decision P03-D13).
+	FinalCRL func(ctx context.Context, tx *sql.Tx, key string) error
 	// APNsStatus returns the last APNs answer of a topic (nil if none).
 	APNsStatus func(topic string) any
 	Now        func() time.Time
@@ -123,7 +127,7 @@ func (s *Service) byExternalRef(ctx context.Context, ref string) (Created, bool,
 	err := s.DB.QueryRowContext(ctx, `
 SELECT t.key, t.state, coalesce(ca.id::text, ''), coalesce(ca.sha256, ''), coalesce(ca.not_after, 'epoch'::timestamptz)
   FROM apple_edge.tenants t
-  LEFT JOIN apple_edge.tenant_cas ca ON ca.tenant_key = t.key AND ca.status = 'active'
+  LEFT JOIN apple_edge.tenant_cas ca ON ca.tenant_key = t.key AND ca.status = 'active' AND ca.purpose = 'mdm_identity'
  WHERE t.external_ref = $1`, ref).Scan(&c.Key, &c.State, &c.CA.ID, &c.CA.SHA256, &c.CA.NotAfter)
 	if errors.Is(err, sql.ErrNoRows) {
 		return c, false, nil
@@ -170,7 +174,7 @@ func (s *Service) RotateCA(ctx context.Context, key string) (Rotation, error) {
 		}
 		rows, err := tx.QueryContext(ctx, `
 UPDATE apple_edge.tenant_cas SET status = 'verify_only', key_enc = NULL
- WHERE tenant_key = $1 AND status = 'active'
+ WHERE tenant_key = $1 AND status = 'active' AND purpose = 'mdm_identity'
 RETURNING id, sha256, not_after`, key)
 		if err != nil {
 			return err
@@ -310,7 +314,7 @@ func (s *Service) Info(ctx context.Context, key string) (Info, error) {
 	if t := s.Reg.Get(key); t != nil {
 		in.LoadFailed = t.LoadFailed
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT id, sha256, not_after, status FROM apple_edge.tenant_cas WHERE tenant_key = $1 ORDER BY created_at`, key)
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, sha256, not_after, status FROM apple_edge.tenant_cas WHERE tenant_key = $1 AND purpose = 'mdm_identity' ORDER BY created_at`, key)
 	if err != nil {
 		return in, err
 	}
@@ -333,7 +337,7 @@ func (s *Service) Info(ctx context.Context, key string) (Info, error) {
 	var activeIDs, issued, enrollments int
 	if err := s.DB.QueryRowContext(ctx, `
 SELECT (SELECT count(*) FROM apple_edge.device_ids WHERE tenant_key = $1 AND state = 'active'),
-       (SELECT count(*) FROM apple_edge.issued_certs WHERE tenant_key = $1 AND revoked_at IS NULL),
+       (SELECT count(*) FROM apple_edge.issued_certs WHERE tenant_key = $1 AND revoked_at IS NULL AND purpose = 'mdm_identity'),
        (SELECT count(*) FROM nanomdm.enrollments WHERE left(id, 17) = $2 AND enabled)`, key, store.NamespacePrefix(key)).
 		Scan(&activeIDs, &issued, &enrollments); err != nil {
 		return in, err
@@ -479,6 +483,11 @@ SELECT key FROM apple_edge.tenants
 			if err != nil || st != StateRetiring {
 				return err
 			}
+			if s.FinalCRL != nil {
+				if err := s.FinalCRL(ctx, tx, key); err != nil {
+					return err
+				}
+			}
 			if err := nanomdmsql.PurgeTenant(ctx, tx, store.NamespacePrefix(key)); err != nil {
 				return err
 			}
@@ -497,6 +506,7 @@ SELECT key FROM apple_edge.tenants
 				`DELETE FROM apple_edge.transfers WHERE from_tenant = $1 OR to_tenant = $1`,
 				`DELETE FROM apple_edge.issued_certs WHERE tenant_key = $1`,
 				`DELETE FROM apple_edge.scep_challenges WHERE tenant_key = $1`,
+				`DELETE FROM apple_edge.credential_challenges WHERE tenant_key = $1`,
 				`DELETE FROM apple_edge.push_certs WHERE tenant_key = $1`,
 				// Its push topics are free again (review F099).
 				`DELETE FROM apple_edge.topics WHERE tenant_key = $1`,
@@ -546,7 +556,7 @@ func (s *Service) EnrollmentConfig(ctx context.Context, key string) (EnrollmentC
 	}
 	base := s.PublicBase + "/t/" + key
 	ec = EnrollmentConfig{ServerURL: base + "/mdm", CheckinURL: base + "/checkin", SCEPURL: base + "/scep", KeySize: 2048, SignMessage: true}
-	err = s.DB.QueryRowContext(ctx, `SELECT cert_pem, sha256 FROM apple_edge.tenant_cas WHERE tenant_key = $1 AND status = 'active'`, key).Scan(&ec.SCEPCACertPEM, &ec.SCEPCASHA256)
+	err = s.DB.QueryRowContext(ctx, `SELECT cert_pem, sha256 FROM apple_edge.tenant_cas WHERE tenant_key = $1 AND status = 'active' AND purpose = 'mdm_identity'`, key).Scan(&ec.SCEPCACertPEM, &ec.SCEPCASHA256)
 	if err != nil {
 		return ec, err
 	}

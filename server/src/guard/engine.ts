@@ -196,7 +196,10 @@ async function assess(req: Request, f: ReturnType<typeof form>, tenantId: number
     await refuse(422, 'wholeFleetForbidden', 'This action is refused on the whole fleet of its channel', { channel });
   }
   // 7. Bulk or single, with the burst requalification.
-  const { bulk, requalified } = classify(count, selection, await priorSingles(tenantId, requesterId, def.family), def.bulkThreshold);
+  //    An action on items of the devices (the certificates of mdm.revoke_credentials) counts the larger of its targets
+  //    and its items: four certificates of one device are a batch.
+  const units = def.bulkUnits ? Math.max(count, def.bulkUnits(params)) : count;
+  const { bulk, requalified } = classify(units, selection, await priorSingles(tenantId, requesterId, def.family), def.bulkThreshold);
   // 8. Hourly cap.
   //    An action of one channel: also the cap of that channel (PONT-R-RV3).
   const over = await capExceeded(def, tenantId, count);
@@ -206,10 +209,10 @@ async function assess(req: Request, f: ReturnType<typeof form>, tenantId: number
       { cap: quota.cap, used: quota.used, remaining: quota.remaining, resetsAt: quota.resetsAt, ...(over.channel ? { channel: over.channel } : {}) });
   }
   // 9. Typed confirmation.
-  const expected = def.confirmation === 'typed' ? expectedConfirmation(bulk, count, targets.singleName) : null;
+  const expected = def.confirmation === 'typed' ? expectedConfirmation(bulk, units, targets.singleName) : null;
   if (expected !== null && !o.preview && !confirmationMatches(o.confirm, expected)) {
     await refuse(400, 'confirmationMismatch', 'The confirmation does not match',
-      { expect: !bulk && count === 1 && targets.singleName ? 'name' : 'count' });
+      { expect: !bulk && units === 1 && targets.singleName ? 'name' : 'count' });
   }
   // 10. Level: the matrix (floored) and the floor of the request's kind.
   const level = requestLevel(await matrixLevel(req, def, tenantId, targets.deviceIds), def.singleFloor, bulk);

@@ -18,6 +18,7 @@ import {
 } from './ade';
 import { byodAuthenticate, byodEnroll, byodNotice, byodServes, checkFormToken, newFormToken, normalizeAccount } from './byod';
 import { db } from '../../db';
+import { serveCredentialAsset } from '../../mdm/pki/assetDelivery';
 import { asTenant } from '../../db/context';
 import { vppNotifyHandlers } from '../integrations/vpp.routes.public';
 import { isNoticeIncomplete } from '../../privacy/notice/errors';
@@ -50,6 +51,8 @@ const APPS_DOWNLOAD: DbActor = Object.freeze({ type: 'enrollment', name: 'apps-d
 //   GET  /t/:key/byod/auth, POST               BYOD: web view of the device (notice, invitation code) → 303
 //   POST /t/:key/vpp/:ref/notify              Apps and Books: notifications (lot C4, vpp.routes.public.ts)
 //   GET  /t/:key/apps/:versionUuid/manifest.plist?t=   internal app: its manifest (P0-7 T6, signed URL)
+//   GET  /t/:key/asset/:token                          DDM credential asset: its data (P0-3 T9, token of 43
+//                                                      characters, 3 reads, TTL of the challenge); mdm/pki/assetDelivery.ts
 //   GET  /t/:key/apps/:versionUuid/app.ipa?t=          internal app: its IPA, by range (206, 416), 20 at a time
 //                                                      per tenant (503); mdm/apps/internal/download.ts
 // Common rules: a key out of the alphabet or unknown, an unknown route, a
@@ -151,6 +154,10 @@ export function createAppleDeviceSurface(): Router {
     if (config.apple.mode !== 'on') { notFound(res); return; }
     next();
   });
+
+  // The limiters of the DDM credential assets (P0-3 T9, §4.7), before the key is resolved (F1R-8): per (key, address),
+  // and a cap per key that only the refused reads fill (credentialOk is set once the data is served).
+  router.use('/asset', route('GET /t/:key/asset/:token'), ...perKey(30));
 
   // The tenant of the key (context 'none', cached 60 s); unknown or malformed: the uniform 404.
   router.use((req: Request, res: Response, next: NextFunction) => {
@@ -495,6 +502,19 @@ export function createAppleDeviceSurface(): Router {
   }));
 
   // Anything else (route, method): the uniform 404.
+  // ── DDM credential assets (P0-3 T9, §4.7; P03-D10): the data of an asset com.apple.asset.credential.scep or .acme,
+  // for the token of its URL (hash, three reads at most, TTL of the challenge). JSON rebuilt for each read, never kept;
+  // Cache-Control no-store (above). Every refusal is the same 404; a HEAD is refused (it would count a read).
+  router.get('/asset/:token', route('GET /t/:key/asset/:token'), asyncHandler(async (req, res) => {
+    if (req.method !== 'GET') { notFound(res); return; }
+    const data = await serveCredentialAsset(locals(res).tenant.tenantId, String(req.params.token ?? ''));
+    if (!data) { notFound(res); return; }
+    locals(res).credentialOk = true;
+    res.status(200).type('application/json');
+    res.setHeader('Content-Length', String(data.length));
+    res.end(data, () => { data.fill(0); });
+  }));
+
   router.use((_req: Request, res: Response) => { notFound(res); });
 
   // Errors: a body too large or malformed, a failure of the database: no detail, never the URL. A notice not complete

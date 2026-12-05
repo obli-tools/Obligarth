@@ -28,6 +28,7 @@ import { registerVaultJobs } from './vault/jobs';
 import { registerAuditModule } from './audit/module';
 import { registerGuardModule } from './guard/module';
 import { registerAppleModule } from './modules/apple';
+import { registerPkiModule } from './modules/pki';
 import { registerLegacyAgentModule } from './modules/legacyAgent';
 import { registerRemoteModule } from './modules/remote';
 import { registerBenchModule } from './modules/bench';
@@ -93,6 +94,8 @@ async function main() {
   registerGuardModule();
   registerMdmModule();
   registerAppleModule();
+  // Dynamic certificates (P0-3): sealed columns, audit actions and deliverers, right after Apple.
+  registerPkiModule();
   registerLegacyAgentModule();
   // Bench stations (lot BANC): right after the bridge agent, whose minute job and alerts it uses.
   registerBenchModule();

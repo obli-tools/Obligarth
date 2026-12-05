@@ -81,7 +81,8 @@
     "privacy": "Privacy",
     "accessKeys": "Access keys",
     "benchStations": "Bench stations",
-    "sites": "Sites"
+    "sites": "Sites",
+    "certificates": "Certificates"
   },
   "login": {
     "title": "Sign in to your account",
@@ -2129,7 +2130,18 @@
       "os_update_device_excluded": "Device excluded from an OS update campaign",
       "os_update_campaign_paused": "OS update campaign paused",
       "os_update_campaign_halted": "OS update campaign stopped (enforcement withdrawn)",
-      "os_update_campaign_cancelled": "OS update campaign cancelled"
+      "os_update_campaign_cancelled": "OS update campaign cancelled",
+      "pki_connector_created": "Certificates: CA connector created",
+      "pki_connector_updated": "Certificates: CA connector changed",
+      "pki_connector_retired": "Certificates: CA connector retired",
+      "pki_ca_rotated": "Certificates: internal CA rotated",
+      "pki_template_created": "Certificates: credential template created",
+      "pki_template_updated": "Certificates: credential template changed",
+      "pki_template_retired": "Certificates: credential template retired",
+      "pki_certificate_issued": "Certificates: device certificate issued",
+      "pki_certificate_renewed": "Certificates: device certificate renewed",
+      "pki_certificate_revoked": "Certificates: device certificate revoked",
+      "pki_revocation_manual_required": "Certificates: revocation by hand required at the outside CA"
     },
     "families": {
       "auth": "Authentication",
@@ -2190,7 +2202,8 @@
       "mcp_access_keys": "MCP · Personal access keys for AI agents",
       "mdm_bench_manage": "Enrollment · Bench stations and provisioning history",
       "mdm_bench_operate": "Enrollment · Bench operation (unused: no bench session any more)",
-      "mdm_updates_manage": "MDM · OS update campaigns"
+      "mdm_updates_manage": "MDM · OS update campaigns",
+      "mdm_certificates_manage": "MDM · Certificate authorities and dynamic certificates"
     }
   },
   "notificationCenter": {
@@ -2667,6 +2680,7 @@
         "remove_management": "Remove management",
         "device_lock": "Lock device",
         "lost_mode_enable": "Enable lost mode",
+        "revoke_credentials": "Revoke device certificates",
         "reset_password": "Reset the password (Android)",
         "relinquish_ownership": "Relinquish ownership (Android)",
         "android_disable": "Disable or enable the device (Android)"
@@ -3205,6 +3219,10 @@
         "backup_restore_drill": {
           "title": "Restore drill of the backups due",
           "message": "{{label}}: due in {{daysLeft}} day(s) ({{notAfter}})."
+        },
+        "pki_ca": {
+          "title": "Certificate authority expiring",
+          "message": "The certificate authority {{label}} expires in {{daysLeft}} day(s) ({{notAfter}}): rotate it before the device certificates stop renewing."
         }
       },
       "tenant": {
@@ -3381,6 +3399,20 @@
         "ring_awaiting_approval": {
           "title": "Ring of an OS update campaign waiting for a start",
           "message": "Ring {{position}} of the OS update campaign {{name}} reached its thresholds but was not started automatically: it now has {{devices}} device(s), {{planned}} in the approved plan. Start it by hand."
+        }
+      },
+      "pki": {
+        "connector_unreachable": {
+          "title": "Certificate authority unreachable",
+          "message": "The certificate authority {{label}} did not answer ({{code}}): device certificates cannot be prepared from it."
+        },
+        "issuance_failures": {
+          "title": "Device certificates failing",
+          "message": "{{count}} device certificate(s) of {{label}} failed within the hour."
+        },
+        "external_revocation_pending": {
+          "title": "Certificates to revoke at the outside CA",
+          "message": "{{count}} certificate(s) of {{label}} must be revoked by hand at the certificate authority: export the list."
         }
       }
     },
@@ -3738,7 +3770,8 @@
           "vault_kek_rotation": "Key rotation",
           "vault_old_shares": "Old escrow shares",
           "vault_dek_destruction": "Data key destruction",
-          "backup_restore_drill": "Restore drill"
+          "backup_restore_drill": "Restore drill",
+          "pki_ca": "Certificate authority"
         },
         "level": {
           "ok": "OK",
@@ -4024,7 +4057,13 @@
       "render_secret_unavailable": "A secret of the policy is unavailable",
       "version_withdrawn": "The version of this internal app is withdrawn: nothing is sent until a version is published",
       "download_url_unavailable": "The download address of the internal app cannot be made (public address of the device service missing)",
-      "compile_app_version": "This internal app has no version to deliver"
+      "compile_app_version": "This internal app has no version to deliver",
+      "compile_credential_unavailable": "The certificate template cited is unavailable (retired, or its connector has no address)",
+      "compile_credential_anchor": "The certificate template cited as a trust anchor has no anchor to give",
+      "render_credential_pending": "The certificate is being prepared for this device",
+      "render_credential_unavailable": "The certificate template of this profile is unavailable",
+      "credential_pending": "Waiting for the certificate of this device to be prepared",
+      "credential_failed": "The certificate of this device failed three times within 24 hours"
     },
     "channel": {
       "ddm": "Declaration",
@@ -4083,6 +4122,19 @@
       "issuer": "Issuer",
       "validUntil": "Valid until",
       "mdmIdentity": "Management identity",
+      "credentialTemplate": "Template {{label}}",
+      "issuanceState": {
+        "preparing": "Being prepared",
+        "ready": "Ready",
+        "delivering": "Being delivered",
+        "issued": "Issued",
+        "failed": "Failed",
+        "superseded": "Replaced",
+        "revoking": "Being revoked",
+        "revoked": "Revoked",
+        "revocation_manual": "To revoke by hand",
+        "expired": "Expired"
+      },
       "identity": "Identity",
       "apps": {
         "filterUser": "User",
@@ -4215,6 +4267,7 @@
       "installs": "Installations",
       "removals": "Removals",
       "kioskLockChanges": "Kiosk lock changes",
+      "certificatesReissued": "Certificates issued again",
       "fleetSize": "Enrolled fleet",
       "approvalRequired": "A second approver is required",
       "stepUpOnly": "Your second factor is enough",
@@ -4333,7 +4386,10 @@
       "package_not_confirmed": "Package not confirmed: confirm it before requiring it",
       "payload_ref_unknown": "The referenced item is not in this version of the policy (or removes an instance)",
       "payload_ref_type": "The referenced item is not of a type this key accepts",
-      "payload_ref_not_allowed": "This key takes no reference to another item"
+      "payload_ref_not_allowed": "This key takes no reference to another item",
+      "credential_unknown": "The certificate template does not exist or is retired",
+      "credential_not_allowed": "This key takes no certificate identity",
+      "credential_platform": "The certificate template does not serve Apple devices"
     },
     "rawProfile": {
       "binary_plist": "A binary profile is not accepted: export it as XML.",
@@ -8798,6 +8854,258 @@
       "pause": "Pause",
       "resume": "Resume",
       "startRing": "Start ring {{name}}"
+    }
+  },
+  "pki": {
+    "title": "Certificates",
+    "subtitle": "The certificate authorities of the tenant, the templates of the device certificates (Wi-Fi, VPN, mail), and the certificates issued to the devices.",
+    "tabs": {
+      "authorities": "Authorities",
+      "templates": "Templates",
+      "issued": "Issued certificates"
+    },
+    "item": {
+      "title": "Certificate identity"
+    },
+    "editor": {
+      "noTemplate": "No active certificate template for Apple devices in this tenant.",
+      "templateHint": "The device requests its own certificate from the template; the Wi-Fi, VPN, mail or DNS keys reference this item.",
+      "manageTemplates": "Certificate templates",
+      "keyLineCredential": "dynamic certificate"
+    },
+    "states": {
+      "preparing": "Being prepared",
+      "ready": "Ready",
+      "delivering": "Being delivered",
+      "issued": "Issued",
+      "failed": "Failed",
+      "superseded": "Replaced",
+      "revoking": "Being revoked",
+      "revoked": "Revoked",
+      "revocation_manual": "To revoke by hand",
+      "expired": "Expired"
+    },
+    "connectors": {
+      "states": {
+        "provisioning": "Being created",
+        "active": "Active",
+        "error": "Error",
+        "disabled": "Disabled",
+        "retired": "Retired"
+      },
+      "kinds": {
+        "internal": "Internal CA",
+        "scep_external": "Outside SCEP server",
+        "est": "EST server"
+      },
+      "challengeModes": {
+        "none": "No challenge",
+        "static": "Static challenge",
+        "ndes": "Microsoft NDES"
+      },
+      "challengeHints": {
+        "none": "The SCEP server asks no challenge.",
+        "static": "One challenge shared by every device, sealed by Obligarth.",
+        "ndes": "A single-use challenge is fetched from the NDES administration page for each device."
+      },
+      "pendingApproval": "Sent to a second approver: the action runs once it is approved.",
+      "testOk": "The certificate authority answers.",
+      "testFailed": "The test failed ({{code}}).",
+      "rotateTitle": "Rotate the internal CA",
+      "rotateConfirm": "A new CA replaces {{label}}: the RADIUS servers and the other relying parties must trust it. The certificates issued so far stay valid until they are renewed.",
+      "rotate": "Rotate",
+      "rotated": "The CA was rotated.",
+      "retireTitle": "Retire the certificate authority",
+      "retireInternalConfirm": "Every certificate {{label}} issued is revoked and its key destroyed.",
+      "retireConfirm": "{{label}} will no longer issue device certificates.",
+      "retire": "Retire",
+      "retired": "The certificate authority was retired.",
+      "add": "Add an authority",
+      "empty": "No certificate authority yet: create the internal CA in one click, or connect an outside SCEP server.",
+      "scepUrl": "SCEP URL",
+      "ndesUsername": "NDES account",
+      "expiry": "CA expiry",
+      "daysLeft_one": "{{count}} day",
+      "daysLeft_other": "{{count}} days",
+      "templates": "Templates",
+      "lastError": "Last error: {{code}}",
+      "test": "Test",
+      "downloadCa": "CA",
+      "downloadCrl": "CRL",
+      "internalDefaultLabel": "Internal CA",
+      "internalCreated": "The internal CA is ready.",
+      "wizardTitle": "Add a certificate authority",
+      "createInternal": "Create the internal CA",
+      "createAndTest": "Create and test",
+      "kind": "Kind",
+      "internalHint": "Obligarth creates a certificate authority of its own for this tenant (RSA 3072, kept sealed by the device service). Its CA and its CRL are downloaded here for the RADIUS servers.",
+      "label": "Name",
+      "challengeMode": "Challenge",
+      "ndesAdminUrl": "NDES administration URL",
+      "ndesPassword": "NDES password",
+      "staticChallenge": "Static challenge",
+      "secretHint": "Sealed at once and never shown again.",
+      "sha256": "SHA-256 fingerprint",
+      "estUrl": "EST URL",
+      "estHint": "The device service acts as the registration authority of your EST server (RFC 7030): devices enroll by SCEP, each request is checked against the template, then relayed with the RA identity.",
+      "estAnchor": "Certificate authority of your PKI (PEM)",
+      "raIdentity": "RA identity (PKCS#12)",
+      "raChoose": "Choose the PKCS#12 file",
+      "raPassword": "PKCS#12 password",
+      "raHint": "Relayed once to the device service, which seals the key. Neither the file nor its password is kept by Obligarth or shown again.",
+      "raTooLarge": "The PKCS#12 file is larger than 64 KiB."
+    },
+    "templates": {
+      "retireTitle": "Retire the template",
+      "retireConfirm": "{{label}} will no longer be offered to the policies.",
+      "retire": "Retire",
+      "retired": "The template was retired.",
+      "showRetired": "Retired too",
+      "noConnector": "Create a certificate authority first.",
+      "add": "New template",
+      "label": "Name",
+      "protocol": "Protocol",
+      "connector": "Authority",
+      "subject": "Subject",
+      "validity": "Validity",
+      "policies": "Policies",
+      "empty": "No certificate template yet.",
+      "platforms": {
+        "apple": "Apple",
+        "android": "Android"
+      },
+      "states": {
+        "retired": "Retired"
+      },
+      "validityValue": "{{days}} d (renewed {{renew}} d before)",
+      "created": "The template was created.",
+      "saved": "The template was saved: the devices that use it receive a new certificate.",
+      "san": {
+        "rfc822Name": "E-mail (rfc822Name)",
+        "dNSName": "DNS name",
+        "uniformResourceIdentifier": "URI",
+        "ntPrincipalName": "User principal name (UPN)"
+      },
+      "newTitle": "New certificate template",
+      "editTitle": "Template {{label}}",
+      "acmeLater": "ACME (hardware-bound key with attestation) arrives with a later delivery.",
+      "subjectHint": "Attributes separated by commas (CN, O, OU, C…); a comma inside a value is written \\,.",
+      "variablesHint": "The subject and the alternative names take the policy variables, rendered for each device:",
+      "validityDays": "Validity (days)",
+      "renewBeforeDays": "Renewed before expiry (days)",
+      "keySize": "RSA key size",
+      "platformsTitle": "Platforms",
+      "includeCaAnchor": "Deliver the CA as a trust anchor",
+      "keyExtractable": "Key extractable from the device",
+      "allowAllAppsAccess": "Every app may use the key",
+      "extraAnchor": "Extra trust anchor (PEM, e.g. the RADIUS server CA)",
+      "extraAnchorKept": "An extra anchor is set; paste a new one to replace it.",
+      "protocols": {
+        "scep": "SCEP",
+        "acme": "ACME"
+      },
+      "keyType": "Key type",
+      "keyTypes": {
+        "ec": "EC (P-256, P-384)",
+        "rsa": "RSA"
+      },
+      "keySizeEc": "Curve size (bits)",
+      "hardwareBound": "Key bound to the device hardware (Secure Enclave)",
+      "attest": "Apple attestation of the device (device-attest-01)",
+      "acmeHint": "ACME: a key generated in the Secure Enclave, attested by Apple. iPhone and iPad on iOS/iPadOS 16 or later; older devices are not concerned (OS too old).",
+      "acmeInternalOnly": "ACME is served by the internal CA only."
+    },
+    "issuances": {
+      "renewQueued": "A new certificate is being prepared for this device.",
+      "confirmedRevoked": "Recorded as revoked.",
+      "template": "Template",
+      "all": "All",
+      "state": "State",
+      "deviceId": "Device id",
+      "revokeSelected": "Revoke ({{count}})",
+      "exportManual": "Manual revocations (CSV)",
+      "device": "Device",
+      "subject": "Subject",
+      "notAfter": "Expires",
+      "created": "Requested",
+      "empty": "No certificate issued yet.",
+      "select": "Select",
+      "generation": "gen. {{n}}",
+      "renew": "Renew",
+      "revoke": "Revoke",
+      "confirmRevoked": "Revoked at the CA",
+      "more": "Load more",
+      "revokeTitle": "Revoke device certificates",
+      "reasonPrompt": "Why are these {{count}} certificate(s) revoked?",
+      "reasons": {
+        "superseded": "Replaced",
+        "cessationOfOperation": "No longer used",
+        "keyCompromise": "Key compromised"
+      },
+      "issuedByObligarth": "Issued by Obligarth"
+    },
+    "errors": {
+      "credential_pending": "The device certificate is being prepared.",
+      "credential_failed": "The device could not obtain its certificate after several attempts.",
+      "credential_unknown": "The certificate template is unknown or retired.",
+      "credential_not_allowed": "This key does not take a certificate identity.",
+      "credential_platform": "The certificate template does not name Apple devices.",
+      "platform_not_supported": "Not supported on this platform yet.",
+      "connector_in_use": "Active templates still use this certificate authority.",
+      "template_in_use": "Published policies still use this certificate template.",
+      "acme_not_available": "ACME is not available yet.",
+      "est_not_available": "EST is not available yet.",
+      "acme_requires_internal": "ACME needs the internal CA.",
+      "secret_lost": "The sealed secret of this authority can no longer be read: enter it again.",
+      "pkiTemplateInvalid": "The certificate template is not valid.",
+      "pkiConnectorUnavailable": "The certificate authority is not usable.",
+      "pkiConnectorRetired": "This certificate authority is retired.",
+      "pkiConnectorNotReady": "The certificate authority is not ready.",
+      "pkiTemplateRetired": "This certificate template is retired.",
+      "pkiEdgeUnavailable": "The device service does not answer.",
+      "pkiEdgeRefused": "The device service refused the request.",
+      "pkiUrlRefused": "This address is refused (private network or not HTTPS).",
+      "pkiCaNotAvailable": "The CA certificate is not available.",
+      "pkiCrlNotAvailable": "The CRL is not available.",
+      "pkiInvalidRequest": "The request is not valid.",
+      "issuanceNotRenewable": "This certificate cannot be renewed now.",
+      "issuanceNotManual": "This certificate is not waiting for a manual revocation.",
+      "issuanceNotFound": "This certificate issuance no longer exists.",
+      "issuanceNotIssued": "This certificate has not been issued yet.",
+      "ndes_unauthorized": "NDES refused the account (401).",
+      "ndes_forbidden": "The NDES account may not request challenges (403).",
+      "ndes_unreachable": "The NDES server cannot be reached.",
+      "ndes_timeout": "The NDES server did not answer in time.",
+      "ndes_tls": "The TLS certificate of the NDES server is not trusted.",
+      "ndes_no_challenge": "The NDES page holds no challenge.",
+      "ndes_cache_full": "The challenge cache of NDES is full.",
+      "ndes_redirect": "NDES redirected to another server.",
+      "ndes_insecure": "The NDES address must use HTTPS.",
+      "ndes_http_error": "NDES answered with an error.",
+      "ndes_too_large": "The NDES answer is too large.",
+      "ndes_url_refused": "The NDES address is refused.",
+      "scep_unreachable": "The SCEP server cannot be reached.",
+      "scep_url_refused": "The SCEP address is refused.",
+      "url_invalid": "The address is not valid.",
+      "unknown_variable": "unknown variable",
+      "required": "required",
+      "invalid_value": "invalid value",
+      "out_of_range": "out of range",
+      "renew_window": "the renewal must come before the end of the validity",
+      "device_absent": "The device did not check in for 7 days.",
+      "unknown_to_ca": "Unknown to the CA.",
+      "nothing_to_revoke": "Nothing to revoke on this device.",
+      "ra_identity_required": "The RA identity of this EST server is missing: upload its PKCS#12 again.",
+      "ra_identity_invalid": "The PKCS#12 cannot be read with this password, or its certificate does not match its key.",
+      "ra_identity_key": "The RA key must be RSA of 2048 bits at least.",
+      "ra_identity_expired": "The RA certificate is not valid now.",
+      "est_unreachable": "The EST server is unreachable.",
+      "est_timeout": "The EST server did not answer in time.",
+      "est_tls": "The certificate of the EST server is not trusted.",
+      "est_http_error": "The EST server answered with an error.",
+      "est_url_refused": "This EST address is refused (private network not allowed on this instance).",
+      "ca_kind_mismatch": "This certificate authority already exists with another kind.",
+      "est_no_rotation": "An EST server has no local certificate authority to rotate."
     }
   }
 }

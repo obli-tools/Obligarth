@@ -202,6 +202,8 @@ export interface DeviceCertificateView {
   sha256: string; commonName: string | null; subject: string | null; issuer: string | null; serialHex: string | null;
   notBefore: string | null; notAfter: string | null; isIdentity: boolean; isMdmIdentity: boolean; source: string;
   firstSeenAt: string; lastSeenAt: string;
+  /** The issuance of a credential template this certificate matches (P0-3), when known. */
+  issuanceId?: string; templateLabel?: string; issuanceState?: string;
 }
 
 /** Counters of the facets of the inventory (GET /api/mdm/devices/facets). */

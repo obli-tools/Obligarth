@@ -403,10 +403,26 @@ async function serve(tenantId: number, body: z.infer<typeof RelayBody>): Promise
     if (hit) return { status: 200, body: hit, outcome: 'declaration' };
     const d = await one<{ type: string; payload: unknown }>(declarationStatement(db, tenantId, family, identifier, token));
     if (!d) return error(404, 'declaration_not_found');
-    const bytes = Buffer.from(declarationBody({ identifier, type: d.type, payload: d.payload, serverToken: token }), 'utf8');
-    remember(key, bytes);
+    // An asset (lot P0-3, T9) is stored without the token of its data's URL: put in here, never cached nor stored.
+    let payload = d.payload;
+    if (family === 'asset') {
+      const expanded = assetExpander ? await assetExpander(db, tenantId, d.payload) : null;
+      if (!expanded) return error(404, 'declaration_not_found');
+      payload = expanded;
+    }
+    const bytes = Buffer.from(declarationBody({ identifier, type: d.type, payload, serverToken: token }), 'utf8');
+    if (family !== 'asset') remember(key, bytes);
     return { status: 200, body: bytes, outcome: 'declaration' };
   });
+}
+
+/** Puts in what a stored asset declaration leaves out (lot P0-3, T9: the token of the URL of a credential asset's data,
+ *  mdm/pki/assetDelivery.ts); null: not served. Registered by the module that serves assets. */
+export type AssetPayloadExpander = (q: Knex, tenantId: number, payload: unknown) => Promise<unknown | null>;
+let assetExpander: AssetPayloadExpander | null = null;
+
+export function registerAssetPayloadExpander(fn: AssetPayloadExpander): void {
+  assetExpander = fn;
 }
 
 function send(res: Response, key: Buffer, request: SignedRequest, a: Answer): void {

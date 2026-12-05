@@ -1,4 +1,4 @@
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { safeEqualSecret } from '../utils/safeCompare';
 
 // The pure part of the signed download URLs (surface/tokens.ts): the form of a token of the HMAC mode, its signature
@@ -97,3 +97,38 @@ export function verifyWithKey(key: Buffer, token: unknown, expect: DownloadExpec
   return { deviceId, versionUuid, expiresAt };
 }
 
+
+// ── The 'stored' mode (P0-3 §4.7, T9; P03-D10) ───────────────────────────────────
+// A token of 32 bytes in base64url (43 characters, no padding) whose SHA-256 alone is kept in the database, read three
+// times at most within the TTL of the challenge it carries. It is derived (HMAC of the instance key over a label that
+// names its holder and the moment it was prepared), not drawn at random: the declaration that names it is computed again
+// at every synchronisation and must name the same URL, while the database keeps its hash only.
+
+/** The form of a token of the stored mode. */
+export const STORED_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
+/** How many times the data behind a stored token is served. */
+export const STORED_TOKEN_MAX_READS = 3;
+
+/** The token of a holder (pure): HMAC-SHA256(key, label), 32 bytes in base64url. */
+export function deriveStoredToken(key: Buffer, label: string): string {
+  if (key.length < 32) throw new Error('stored token: key');
+  if (typeof label !== 'string' || label.length === 0) throw new Error('stored token: label');
+  return createHmac('sha256', key).update(`stored-token|${label}`, 'utf8').digest().toString('base64url');
+}
+
+/** What the database keeps of a token: its SHA-256 in hex; null for anything that is not a token of the stored mode. */
+export function storedTokenHash(token: unknown): string | null {
+  if (typeof token !== 'string' || !STORED_TOKEN_RE.test(token)) return null;
+  return createHash('sha256').update(token, 'utf8').digest('hex');
+}
+
+const UUID_LOWER_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** The label of the token of a credential asset (pure): its tenant, its issuance and when it was prepared (ms). */
+export function assetTokenLabel(tenantId: number, issuanceId: string, preparedAtMs: number): string {
+  const id = String(issuanceId).toLowerCase();
+  if (!Number.isSafeInteger(tenantId) || tenantId <= 0) throw new Error('stored token: tenant');
+  if (!UUID_LOWER_RE.test(id)) throw new Error('stored token: issuance');
+  if (!Number.isSafeInteger(preparedAtMs) || preparedAtMs <= 0) throw new Error('stored token: prepared');
+  return `pki-asset|${tenantId}|${id}|${preparedAtMs}`;
+}

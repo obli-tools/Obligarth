@@ -73,6 +73,10 @@ export const SocketEvents = {
   // tenant room; payload OsUpdateChangedEvent { campaignUuids: string[] } (ids only, the client reloads).
   OS_UPDATE_CHANGED:           'OS_UPDATE_CHANGED',
 
+  // Dynamic certificates (P0-3 §4.3): device certificates of the tenant changed state (issued, renewed, revoked), to
+  // the tenant room; payload { issuanceIds: string[]; deviceIds: number[] } (ids only, the client reloads).
+  PKI_ISSUANCE_CHANGED:        'pki.issuance_changed',
+
   // Client → Server
   DEVICE_SUBSCRIBE:       'DEVICE_SUBSCRIBE',
   DEVICE_UNSUBSCRIBE:     'DEVICE_UNSUBSCRIBE',

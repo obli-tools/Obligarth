@@ -9,7 +9,8 @@ import { findSecret } from './secrets';
 //   1. each declaration: a known family, an identifier of apple-edge's
 //      alphabet that its provider owns, a type whose prefix is the family's and
 //      that the device announced (EX-12), a plain-object payload of 512 KiB at
-//      most in canonical JSON, no secret (I8), no asset at the MVP (§9.8); an
+//      most in canonical JSON, no secret (I8), no asset but the credential
+//      assets of the provider pki (lot P0-3, T9); an
 //      identifier returned twice sets both aside;
 //   2. activations: a reference (StandardConfigurations) to a configuration
 //      that is not in the set is removed; an activation left without any
@@ -30,6 +31,9 @@ export const MAX_DECLARATION_BYTES = 512 * 1024;
 /** Most declarations in the set of one device. */
 export const MAX_DECLARATIONS_PER_DEVICE = 1000;
 const SIMPLE_ACTIVATION = 'com.apple.activation.simple';
+/** The provider allowed to serve assets, and the only types it may serve (lot P0-3, T9: mdm/pki/asset.ts). */
+export const ASSET_PROVIDER = 'pki';
+export const SERVED_ASSET_TYPES: ReadonlySet<string> = new Set(['com.apple.asset.credential.scep', 'com.apple.asset.credential.acme']);
 
 export interface DeclarationSpec {
   family: DeclarationFamily;
@@ -132,7 +136,8 @@ export function buildSet(sources: ProviderDeclarations[], capabilities: DdmClien
       }
       seen.add(d.identifier);
       if (typeof d.type !== 'string' || !DECLARATION_TYPE_RE.test(d.type) || !d.type.startsWith(TYPE_PREFIX[d.family])) { drop('invalid_type'); continue; }
-      if (d.family === 'asset') { drop('asset_unsupported'); continue; }
+      // Assets (lot P0-3, T9): only the credential assets of the provider 'pki' (the data behind a token of the URL).
+      if (d.family === 'asset' && !(src.provider === ASSET_PROVIDER && SERVED_ASSET_TYPES.has(d.type))) { drop('asset_unsupported'); continue; }
       if (!capabilities.declarationTypes[d.family].includes(d.type)) { drop('client_unsupported'); continue; }
       if (!isPlainObject(d.payload) || hasNul(d.payload)) { drop('invalid_payload'); continue; }
       let size: number;

@@ -232,7 +232,7 @@ func LookupIssuedCert(ctx context.Context, q Querier, sha string) (*IssuedCert, 
 	var revoked sql.NullTime
 	err := q.QueryRowContext(ctx, `
 SELECT tenant_key, ca_id, serial_hex, challenge_id, not_after, revoked_at
-  FROM apple_edge.issued_certs WHERE sha256 = $1`, sha).Scan(&c.Tenant, &c.CAID, &c.SerialHex, &ch, &c.NotAfter, &revoked)
+  FROM apple_edge.issued_certs WHERE sha256 = $1 AND purpose = 'mdm_identity'`, sha).Scan(&c.Tenant, &c.CAID, &c.SerialHex, &ch, &c.NotAfter, &revoked)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

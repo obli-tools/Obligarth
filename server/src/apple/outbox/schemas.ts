@@ -184,6 +184,18 @@ export const P = {
     days_left: z.number().int(),
     not_after: iso,
   }),
+  // ── Credential certificates (lot P0-3, apple-edge internal/pki/signer.go) ───
+  // issuance_ref is the brain's issuance id (lower case); the subject is apple-edge's rendering of the imposed one (the
+  // handler strips control characters and keeps 1 024 characters).
+  'pki.certificate_issued': z.object({
+    issuance_ref: uuid,
+    ca_ref: uuid,
+    cert_sha256: sha256,
+    serial_hex: z.string().regex(/^[0-9a-f]{1,128}$/),
+    subject: z.string(),
+    not_before: iso,
+    not_after: iso,
+  }),
 } as const;
 
 export type PayloadOf<K extends keyof typeof P> = (typeof P)[K]['_output'];

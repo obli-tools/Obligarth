@@ -18,6 +18,8 @@ import { trCode } from '@/utils/apiError';
 import { schemaTitle, useAppleSchemaI18n } from './appleSchemaI18n';
 import { useAppIdentifierOptions, useVpnUuidOptions } from './suggestionSources';
 import { PayloadRefPicker, type PayloadRefCandidate } from './PayloadRefPicker';
+import { CredentialTemplateField } from '@/components/pki/pkiUi';
+import { CREDENTIAL_ITEM_TYPE } from '@obligarth/shared';
 
 // =============================================================================
 // The form of an Apple item (lot P0-2 §6), generated from the form of its type
@@ -217,6 +219,8 @@ function ValueWidget({ ctx, keyDef, path, schemaPath, depth, label }: { ctx: Ctx
   const v = getAt(root, path);
   const common = { root, path, onChange, disabled, label };
   if (isSecret(ctx, schemaPath)) return <SecretField {...common} file={keyDef.type === 'data'} accept={hint.accept} />;
+  // The template of a certificate identity (P0-3 §6): the tenant's templates, not a typed-in UUID.
+  if (ctx.type === CREDENTIAL_ITEM_TYPE && schemaPath === 'templateId') return <CredentialTemplateField {...common} />;
   const refSpec = refSpecOf(ctx, schemaPath);
   if (refSpec && ctx.refs) {
     return <PayloadRefPicker {...common} spec={refSpec} candidates={ctx.refs.candidates} selfId={ctx.refs.selfId}

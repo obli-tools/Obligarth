@@ -17,7 +17,9 @@ export interface PendingApproval {
     // A remote assistance session held at 'restricted', a change of the settings of the remote assistance (P0-15 T3).
     | 'remote_session' | 'remote_settings_change'
     // The publication of a version of an internal app (IPA, APK of the bridge agent) held at 'restricted' (P0-7).
-    | 'mdm_app_version_publish';
+    | 'mdm_app_version_publish'
+    // The rotation of an internal certificate authority or the retirement of an active one (P0-3 §4.6).
+    | 'pki';
   description: string;
   payload: Record<string, any>;
   status: 'pending' | 'approved' | 'denied' | 'executed' | 'expired' | 'cancelled';

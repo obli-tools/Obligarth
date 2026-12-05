@@ -21,6 +21,7 @@ import (
 	"github.com/MeeJay/Obligarth/apple-edge/internal/ids"
 	"github.com/MeeJay/Obligarth/apple-edge/internal/migrate"
 	"github.com/MeeJay/Obligarth/apple-edge/internal/outbox"
+	"github.com/MeeJay/Obligarth/apple-edge/internal/pki"
 	"github.com/MeeJay/Obligarth/apple-edge/internal/queue"
 	"github.com/MeeJay/Obligarth/apple-edge/internal/reqctx"
 	"github.com/MeeJay/Obligarth/apple-edge/internal/scep"
@@ -634,7 +635,7 @@ func (s *Server) release(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	var released []store.ReleasedID
-	var revoked []string
+	var revoked, credCAs []string
 	err = store.InTx(ctx, s.DB, func(tx *sql.Tx) error {
 		var err error
 		if released, err = store.ReleaseEnrollment(ctx, tx, key, id, "retired"); err != nil {
@@ -643,7 +644,7 @@ func (s *Server) release(w http.ResponseWriter, r *http.Request) error {
 		if err := queue.CancelOpenTargets(ctx, tx, id); err != nil {
 			return err
 		}
-		if revoked, err = s.revokeEnrollmentCerts(r, tx, key, id, "released"); err != nil {
+		if revoked, credCAs, err = s.revokeEnrollmentCerts(r, tx, key, id, "released"); err != nil {
 			return err
 		}
 		var evs []outbox.Event
@@ -659,6 +660,7 @@ func (s *Server) release(w http.ResponseWriter, r *http.Request) error {
 	for _, sha := range revoked {
 		s.Verifier.Evict(sha)
 	}
+	s.refreshCRLs(r, key, credCAs)
 	out := make([]map[string]string, 0, len(released))
 	for _, x := range released {
 		out = append(out, map[string]string{"id_kind": x.Kind, "reason": "retired"})
@@ -747,23 +749,37 @@ func (s *Server) withdrawReenroll(w http.ResponseWriter, r *http.Request) error 
 	return writeJSON(w, http.StatusOK, map[string]any{"enrollment_id": id, "withdrawn": n > 0})
 }
 
-// revokeEnrollmentCerts revokes the identities associated with an enrollment.
-func (s *Server) revokeEnrollmentCerts(r *http.Request, q store.Querier, key, deviceID, reason string) ([]string, error) {
+// revokeEnrollmentCerts revokes the identities associated with an
+// enrollment, and its credential certificates (lot P0-3, defense in
+// depth): it returns the identities revoked and the credential CAs whose
+// CRL must be regenerated.
+func (s *Server) revokeEnrollmentCerts(r *http.Request, q store.Querier, key, deviceID, reason string) ([]string, []string, error) {
 	hashes, err := nanomdmsql.CertHashes(r.Context(), q, deviceID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var out []string
 	for _, h := range hashes {
 		ok, err := store.RevokeCert(r.Context(), q, key, h, reason)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if ok {
 			out = append(out, h)
 		}
 	}
-	return out, nil
+	cas, err := pki.RevokeByEnrollment(r.Context(), q, key, deviceID, reason)
+	if err != nil {
+		return nil, nil, err
+	}
+	return out, cas, nil
+}
+
+// refreshCRLs regenerates the CRL of the credential CAs after a revocation.
+func (s *Server) refreshCRLs(r *http.Request, key string, caIDs []string) {
+	if s.PKI != nil && len(caIDs) > 0 {
+		s.PKI.RefreshCRLs(r.Context(), key, caIDs)
+	}
 }
 
 func (s *Server) purge(w http.ResponseWriter, r *http.Request) error {
@@ -793,10 +809,10 @@ func (s *Server) purge(w http.ResponseWriter, r *http.Request) error {
 	if active || enabled[id] {
 		return apierr.Conflict("enrollment_active", "release the enrollment before purging it")
 	}
-	var revoked []string
+	var revoked, credCAs []string
 	err = store.InTx(ctx, s.DB, func(tx *sql.Tx) error {
 		var err error
-		if revoked, err = s.revokeEnrollmentCerts(r, tx, key, id, "purged"); err != nil {
+		if revoked, credCAs, err = s.revokeEnrollmentCerts(r, tx, key, id, "purged"); err != nil {
 			return err
 		}
 		if err := nanomdmsql.PurgeDevice(ctx, tx, id); err != nil {
@@ -818,6 +834,7 @@ func (s *Server) purge(w http.ResponseWriter, r *http.Request) error {
 	for _, sha := range revoked {
 		s.Verifier.Evict(sha)
 	}
+	s.refreshCRLs(r, key, credCAs)
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
@@ -859,6 +876,14 @@ func (s *Server) revoke(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	s.Verifier.Evict(sha)
+	// A credential certificate (lot P0-3): its reason goes into the CRL.
+	caID, err := pki.CredentialCA(r.Context(), s.DB, key, sha)
+	if err != nil {
+		return err
+	}
+	if caID != "" {
+		s.refreshCRLs(r, key, []string{caID})
+	}
 	return writeJSON(w, http.StatusOK, map[string]any{"sha256": sha, "revoked": true})
 }
 

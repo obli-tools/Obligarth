@@ -16,6 +16,7 @@ import {
   RawProfileError, type RawProfile, rawSecretSites, rawSuspectKeys, readRawProfile, redactRawProfileItem, redactRawProfileValues, withRawSecretRefs,
 } from '../apple/plistRead';
 import { withConfigurationLock } from './configLock';
+import { credentialTemplateFactsFor } from '../pki/compileFacts';
 import { convertRawItem, rawSecretText, type RawSecretKind } from './rawProfileConvert';
 import { requestTenantResolution } from './triggers';
 import { androidContributions } from '../android/contributions';
@@ -316,7 +317,8 @@ export async function validateForSubmission(q: Knex | Knex.Transaction, tenantId
   Promise<{ issues: PolicyValidationIssue[]; content: PolicyContentV1 | null; androidWipeRules: string[]; legacyAgentWipeRules: string[];
     legacyAgentTenantBound: boolean }> {
   const v = validatePolicyContent(content, { catalog: appleCatalog(), policyUuid, allowSecretValues: false, allowRawProfiles: true,
-    keptItems: await publishedItemsOf(q, tenantId, policyUuid), android: await androidValidationOptions(q, tenantId) });
+    keptItems: await publishedItemsOf(q, tenantId, policyUuid), android: await androidValidationOptions(q, tenantId),
+    credentialTemplates: await credentialTemplateFactsFor(q, tenantId, content) });
   const issues = [...v.issues, ...(await missingSecrets(q, tenantId, v.secretRefs)), ...(await missingFiles(q, tenantId, v.legacyAgentStoreRefs)),
     ...(await missingPackages(q, tenantId, v.legacyAgentPackageRefs))];
   if (!sectionsOf(v.content).length && !issues.length) issues.push({ itemId: null, path: 'sections.apple.items', code: 'invalid_content' });
@@ -469,6 +471,7 @@ export const policyService = {
         catalog: appleCatalog(), policyUuid: policy.uuid, allowSecretValues: true, keptRawProfiles: rawProfilesOf(stored),
         keptItems: await publishedItemsOf(trx, tenantId, policy.uuid),
         android: await androidValidationOptions(trx, tenantId),
+        credentialTemplates: await credentialTemplateFactsFor(trx, tenantId, rawContent),
       });
       const issues = [...v.issues, ...(await missingSecrets(trx, tenantId, v.secretRefs)), ...(await missingFiles(trx, tenantId, v.legacyAgentStoreRefs)),
         ...(await missingPackages(trx, tenantId, v.legacyAgentPackageRefs))];
@@ -621,7 +624,8 @@ export const policyService = {
       } };
       const next: PolicyContentV1 = { format: 1, sections: { ...stored.sections, apple: { items: [...(stored.sections?.apple?.items ?? []), item] } } };
       const v = validatePolicyContent(next, { catalog, policyUuid: policy.uuid, allowSecretValues: false, allowRawProfiles: true,
-        keptItems: await publishedItemsOf(trx, tenantId, policy.uuid), android: await androidValidationOptions(trx, tenantId) });
+        keptItems: await publishedItemsOf(trx, tenantId, policy.uuid), android: await androidValidationOptions(trx, tenantId),
+        credentialTemplates: await credentialTemplateFactsFor(trx, tenantId, next) });
       const issues = [...v.issues, ...(await missingSecrets(trx, tenantId, v.secretRefs))];
       if (issues.length || !v.content) validationFailed(issues);
       if (hasSecretValue(v.content)) throw new Error('a secret value would be stored');
@@ -714,7 +718,8 @@ export const policyService = {
       const nextItems = [...items.slice(0, at), ...out.items, ...reduced, ...items.slice(at + 1)];
       const next: PolicyContentV1 = { ...stored, format: 1, sections: { ...stored.sections, apple: { items: nextItems } } };
       const v = validatePolicyContent(next, { catalog, policyUuid: policy.uuid, allowSecretValues: false, allowRawProfiles: true,
-        keptItems: await publishedItemsOf(trx, tenantId, policy.uuid), android: await androidValidationOptions(trx, tenantId) });
+        keptItems: await publishedItemsOf(trx, tenantId, policy.uuid), android: await androidValidationOptions(trx, tenantId),
+        credentialTemplates: await credentialTemplateFactsFor(trx, tenantId, next) });
       const issues = [...v.issues, ...(await missingSecrets(trx, tenantId, v.secretRefs)), ...(await missingFiles(trx, tenantId, v.legacyAgentStoreRefs)),
         ...(await missingPackages(trx, tenantId, v.legacyAgentPackageRefs))];
       if (issues.length || !v.content) validationFailed(issues);

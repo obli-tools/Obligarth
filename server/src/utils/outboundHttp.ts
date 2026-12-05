@@ -159,6 +159,41 @@ export function parseRetryAfter(v: string | null | undefined, now = Date.now()):
 
 /** GET `rawUrl` and parse its JSON answer, under the rules above. Throws OutboundError. */
 export async function outboundGetJson(rawUrl: string, o: OutboundGetOptions): Promise<OutboundJsonResult> {
+  return guardedGet(rawUrl, o, async (url, transport) => {
+    const r = await outboundGetBytesInner(url, { ...o, headers: { accept: 'application/json', ...(o.headers ?? {}) } }, transport);
+    if (r.status >= 300 && r.status < 400) return { status: r.status, json: null, retryAfterMs: r.retryAfterMs };
+    const text = r.body.toString('utf8');
+    let json: unknown = null;
+    if (text.trim()) {
+      try {
+        json = JSON.parse(text);
+      } catch {
+        if (r.status >= 200 && r.status < 300) throw new OutboundError('badJson', 'the answer is not JSON');
+        json = null;
+      }
+    }
+    return { status: r.status, json, retryAfterMs: r.retryAfterMs };
+  });
+}
+
+export interface OutboundBytesResult {
+  status: number;
+  /** The body read (empty for a redirect, whose body is discarded). */
+  body: Buffer;
+  /** The Location of a redirect (never followed here), else null. */
+  location: string | null;
+  contentType: string | null;
+  retryAfterMs: number | null;
+}
+
+/** GET `rawUrl` and read its answer as bytes, under the same rules (P0-3 T3: the NDES administration page). Throws
+ *  OutboundError. */
+export async function outboundGetBytes(rawUrl: string, o: OutboundGetOptions): Promise<OutboundBytesResult> {
+  return guardedGet(rawUrl, o, (url, transport) => outboundGetBytesInner(url, o, transport));
+}
+
+/** The checks before the network (URL, scheme, credentials in the URL, allowed host) and the circuit breaker. */
+async function guardedGet<T>(rawUrl: string, o: OutboundGetOptions, run: (url: URL, transport: OutboundTransport) => Promise<T>): Promise<T> {
   let url: URL;
   try {
     url = new URL(rawUrl);
@@ -175,7 +210,7 @@ export async function outboundGetJson(rawUrl: string, o: OutboundGetOptions): Pr
     if (c && c.openUntil > Date.now()) throw new OutboundError('circuitOpen', `circuit open for ${host}`);
   }
   try {
-    const out = await outboundGetJsonInner(url, o, transport);
+    const out = await run(url, transport);
     if (o.circuit) circuits.delete(host);
     return out;
   } catch (err) {
@@ -192,7 +227,7 @@ export async function outboundGetJson(rawUrl: string, o: OutboundGetOptions): Pr
   }
 }
 
-async function outboundGetJsonInner(url: URL, o: OutboundGetOptions, transport: OutboundTransport): Promise<OutboundJsonResult> {
+async function outboundGetBytesInner(url: URL, o: OutboundGetOptions, transport: OutboundTransport): Promise<OutboundBytesResult> {
   const timeoutMs = o.timeoutMs ?? OUTBOUND_DEFAULT_TIMEOUT_MS;
   const maxBytes = o.maxBytes ?? OUTBOUND_DEFAULT_MAX_BYTES;
   const signal = AbortSignal.timeout(timeoutMs);
@@ -208,15 +243,17 @@ async function outboundGetJsonInner(url: URL, o: OutboundGetOptions, transport: 
   }
   let res: OutboundResponse;
   try {
-    res = await transport.get(url, { headers: { accept: 'application/json', ...(o.headers ?? {}) }, signal, addresses, ...(o.ca ? { ca: o.ca } : {}) });
+    res = await transport.get(url, { headers: { ...(o.headers ?? {}) }, signal, addresses, ...(o.ca ? { ca: o.ca } : {}) });
   } catch (err) {
     if (timedOut(err)) throw new OutboundError('timeout', `no answer within ${timeoutMs} ms`);
     throw new OutboundError('network', (err as Error)?.message ?? 'network error', causeCode(err));
   }
   const retryAfterMs = parseRetryAfter(res.header('retry-after'));
+  const contentType = res.header('content-type');
   if (res.status >= 300 && res.status < 400) {
+    const location = res.header('location');
     await res.cancel();
-    return { status: res.status, json: null, retryAfterMs };
+    return { status: res.status, body: Buffer.alloc(0), location, contentType, retryAfterMs };
   }
   const declared = Number(res.header('content-length') ?? NaN);
   if (Number.isFinite(declared) && declared > maxBytes) {
@@ -241,15 +278,5 @@ async function outboundGetJsonInner(url: URL, o: OutboundGetOptions, transport: 
       throw new OutboundError('network', (err as Error)?.message ?? 'network error');
     }
   }
-  const text = Buffer.concat(chunks).toString('utf8');
-  let json: unknown = null;
-  if (text.trim()) {
-    try {
-      json = JSON.parse(text);
-    } catch {
-      if (res.status >= 200 && res.status < 300) throw new OutboundError('badJson', 'the answer is not JSON');
-      json = null;
-    }
-  }
-  return { status: res.status, json, retryAfterMs };
+  return { status: res.status, body: Buffer.concat(chunks), location: null, contentType, retryAfterMs };
 }

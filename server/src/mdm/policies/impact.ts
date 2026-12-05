@@ -1,6 +1,6 @@
 import type { Knex } from 'knex';
 import {
-  AGENT_KIOSK_KEY, PUBLISH_APPROVAL_THRESHOLDS,
+  AGENT_KIOSK_KEY, CREDENTIAL_ITEM_TYPE, PUBLISH_APPROVAL_THRESHOLDS,
   type AssignmentTargetScope, type ImpactApprovalReason, type PolicyContentV1, type PolicyImpact, type RuleNode,
 } from '@obligarth/shared';
 import { AppError } from '../../middleware/errorHandler';
@@ -287,6 +287,25 @@ function artifactsOf(settings: ResolvedSetting[]): Map<string, { sig: string; ty
   return out;
 }
 
+/** The credential templates an artifact of a device's settings cites (lot P0-3, T6): a credential.identity item
+ *  delivered alone, or referenced by a payload of the artifact (its companions). One certificate per template. */
+export function credentialTemplatesOf(settings: ResolvedSetting[]): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>();
+  const add = (artifactKey: string, v: unknown): void => {
+    const id = v && typeof v === 'object' ? (v as { templateId?: unknown }).templateId : undefined;
+    if (typeof id !== 'string' || !id) return;
+    const set = out.get(artifactKey) ?? new Set<string>();
+    set.add(id.toLowerCase());
+    out.set(artifactKey, set);
+  };
+  for (const s of settings) {
+    if (s.removed || s.availability.status !== 'available' || !s.artifactKey) continue;
+    if (s.type === CREDENTIAL_ITEM_TYPE) add(s.artifactKey, s.value);
+    for (const c of s.companions ?? []) if (c.type === CREDENTIAL_ITEM_TYPE) add(s.artifactKey, c.values);
+  }
+  return out;
+}
+
 const sourceOf = (s: ResolvedSetting): string => resourceKey(s.source.type, s.source.tenantId, s.source.id);
 
 const appliesResource = (settings: ResolvedSetting[], focus: Set<string>): boolean => settings.some((s) => focus.has(sourceOf(s)));
@@ -337,6 +356,8 @@ export async function computeImpact(q: Knex | Knex.Transaction, tenantId: number
     return s;
   };
   const artifacts = { installs: 0, removals: 0, kioskLockChanges: 0, appRemovals: 0 };
+  // Certificates issued again by the change: every installed or changed artifact citing credential templates (P0-3 T6).
+  let certificatesReissued = 0;
   let devicesAdded = 0;
   let devicesRemoved = 0;
   let removalDevices = 0;
@@ -397,10 +418,12 @@ export async function computeImpact(q: Knex | Knex.Transaction, tenantId: number
     const ba = artifactsOf(b);
     const aa = artifactsOf(a);
     let removal = false;
+    const creds = credentialTemplatesOf(a);
     for (const [k, x] of aa) {
       const p = ba.get(k);
       if (!p || p.sig !== x.sig) {
         artifacts.installs++;
+        certificatesReissued += creds.get(k)?.size ?? 0;
         if (x.type === KIOSK_LOCK_TYPE) artifacts.kioskLockChanges++;
       }
     }
@@ -485,6 +508,7 @@ export async function computeImpact(q: Knex | Knex.Transaction, tenantId: number
     devicesRemoved,
     keys: [...keys.entries()].sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0)).map(([settingKey, s]) => ({ settingKey, ...s })),
     artifacts,
+    ...(certificatesReissued ? { certificatesReissued } : {}),
     conflicts,
     sample,
     fleetSize,

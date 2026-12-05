@@ -20,6 +20,8 @@ export const JOB_MODULES: readonly string[] = [
   'ops',
   // The sites (lot P1-SITE: sites.batches-purge).
   'sites',
+  // The dynamic certificates (lot P0-3, T5: pki.issuance-prepare).
+  'pki',
 ];
 
 /** The shared dead letter queue (no worker). */

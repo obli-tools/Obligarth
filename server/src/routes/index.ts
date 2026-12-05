@@ -48,6 +48,7 @@ import { createAppleOperationsRouter } from '../apple/reconcile/routes';
 import { createEnrollmentRouter } from '../apple/enrollment';
 import { createAppleAdminIntegrationsRouter, createAppleIntegrationsRouter } from '../apple/integrations';
 import { createMdmRouter } from '../mdm';
+import { createPkiRouter } from '../mdm/pki/routes';
 import { createDeviceSiteRouter, createSitesRouter } from '../sites/routes';
 import { createAndroidAdminRouter } from '../android/routes/admin.routes';
 import { createAndroidAppsRouter } from '../android/routes/apps.routes';
@@ -119,6 +120,8 @@ tenantRouter.use(requireAuth, requireTenant);
 // /devices keeps the two timeline routes of the change events (Oblidesk's contract).
 // The site of one device (lot P1-SITE), before the registry's router.
 tenantRouter.use('/mdm',         createDeviceSiteRouter());
+// The certificate authorities and the certificate templates (P0-3 §4.3): read with settings or mdm.certificates.manage.
+tenantRouter.use('/mdm/pki',     createPkiRouter());
 tenantRouter.use('/mdm',         createMdmRouter());
 // The sites of the tenant (lot P1-SITE §2.3): list, record, import, the sites from the custom fields.
 tenantRouter.use('/sites',       createSitesRouter());

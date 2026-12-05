@@ -71,9 +71,22 @@ func NewHandler(cfg Config, tenant string, ca CA) (http.Handler, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	var kit kitlog.Logger = cfg.Logger.With("component", "scep", "tenant", tenant).Kit()
-	s := &signer{cfg: cfg, tenant: tenant, ca: ca}
-	inner, err := scepserver.NewService(ca.Cert, ca.Key, s, scepserver.WithLogger(kit))
+	return NewSignerHandler(cfg.Logger, tenant, ca, &signer{cfg: cfg, tenant: tenant, ca: ca})
+}
+
+// NewSignerHandler returns a SCEP HTTP handler around a signer of its own
+// (the credential CAs of lot P0-3) with the same restrictions: fixed
+// capabilities, AES envelopes, error texts that never reach the client.
+// Extra certificates (the anchors of an EST client PKI) are returned by
+// GetCACert after the CA.
+func NewSignerHandler(logger *obs.Logger, tenant string, ca CA, s scepserver.CSRSignerContext, extra ...*x509.Certificate) (http.Handler, error) {
+	useAES()
+	var kit kitlog.Logger = logger.With("component", "scep", "tenant", tenant).Kit()
+	opts := []scepserver.ServiceOption{scepserver.WithLogger(kit)}
+	for _, c := range extra {
+		opts = append(opts, scepserver.WithAddlCA(c))
+	}
+	inner, err := scepserver.NewService(ca.Cert, ca.Key, s, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -114,7 +127,7 @@ type signer struct {
 var errRefused = errors.New("scep: request refused")
 
 func (s *signer) reject(reason string) error {
-	s.cfg.Metrics.SCEPRejected.Inc(s.tenant, reason)
+	s.cfg.Metrics.SCEPRejected.Inc(s.tenant, reason, "mdm_identity")
 	return errRefused
 }
 
@@ -193,7 +206,7 @@ VALUES ($1, $2, $3, $4, $5, $6)`, fingerprint, s.tenant, s.ca.ID, serial, ch.id,
 
 func (s *signer) fail(err error) error {
 	s.cfg.Logger.Error("msg", "scep signer", "component", "scep", "tenant", s.tenant, "err", err)
-	s.cfg.Metrics.SCEPRejected.Inc(s.tenant, reasonInternal)
+	s.cfg.Metrics.SCEPRejected.Inc(s.tenant, reasonInternal, "mdm_identity")
 	return errRefused
 }
 
@@ -283,8 +296,8 @@ RETURNING expires_at`, id, tenant, sum[:], nullIf(req.SessionRef), nullIf(req.Bi
 	return challenge, id, expires, err
 }
 
-// PurgeChallenges deletes challenges used or expired for more than a day
-// that no issued certificate refers to.
+// PurgeChallenges deletes challenges (MDM identity and credential) used or
+// expired for more than a day that no issued certificate refers to.
 func PurgeChallenges(ctx context.Context, db *sql.DB) (int64, bool, error) {
 	var n int64
 	ran := false
@@ -302,6 +315,16 @@ DELETE FROM apple_edge.scep_challenges c
 			return err
 		}
 		n, _ = res.RowsAffected()
+		// The challenges of the credential CAs (lot P0-3), under the same lock.
+		res, err = tx.ExecContext(ctx, `
+DELETE FROM apple_edge.credential_challenges c
+ WHERE coalesce(c.used_at, c.expires_at) < now() - interval '24 hours'
+   AND NOT EXISTS (SELECT 1 FROM apple_edge.issued_certs i WHERE i.credential_challenge_id = c.id)`)
+		if err != nil {
+			return err
+		}
+		m, _ := res.RowsAffected()
+		n += m
 		return nil
 	})
 	return n, ran, err

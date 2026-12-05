@@ -7,6 +7,8 @@ import { appleCatalog } from './catalog';
 import { secretRefsOf } from './compile';
 import { RAW_SECRET_PURPOSE, profilePlist, renderedHash } from './render';
 import { RenderError } from './variables';
+import { credentialsFor } from '../pki/context';
+import { openCredentialSecrets } from '../pki/secrets';
 
 // =============================================================================
 // The profile source 'policy' of the command bus (docs: modele-donnees-mdm
@@ -22,6 +24,11 @@ import { RenderError } from './variables';
 // A secret is read only when it is a secret of the policies of the tenant
 // (purpose policy.*), under the kind of key it was stored for: the typed JSON
 // of a raw profile is never taken for a password, nor the reverse.
+// A profile citing credential templates (lot P0-3, T5, §4.4 point 8): the
+// issuance its rendered body names must be 'ready' and the device's; its
+// sealed challenge is opened (read only) for this rendering, put in the
+// profile (Challenge / ClientIdentifier, encrypted for the device) and its
+// buffer zeroed; refused otherwise (render:credential_pending).
 // Reads only, in the caller's transaction (the tenant's context); no network.
 // =============================================================================
 
@@ -60,6 +67,13 @@ async function readSecrets(trx: Knex.Transaction, tenantId: number, ids: string[
   return out;
 }
 
+/** A uuid[] column as the driver gives it (an array, or its text form). */
+function uuidArray(v: string[] | string | null | undefined): string[] {
+  if (Array.isArray(v)) return v.map((x) => String(x).toLowerCase());
+  if (typeof v === 'string') return v.replace(/[{}]/g, '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean);
+  return [];
+}
+
 export const policyProfileSource: ProfileSource<Knex.Transaction> = {
   kind: POLICY_PROFILE_SOURCE,
   async resolve(trx, tenantId, ref, device): Promise<ResolvedProfile> {
@@ -70,18 +84,23 @@ export const policyProfileSource: ProfileSource<Knex.Transaction> = {
       .first('desired_hash') as { desired_hash: string | null } | undefined;
     if (!wanted || hashOf(wanted.desired_hash) !== hash) refused('staleProfileRef', 'This version of the profile is no longer the one the device wants', 409);
     const row = await trx('mdm_artifacts').where({ tenant_id: tenantId, hash })
-      .first('channel', 'artifact_type', 'identifier', 'body', 'encrypt') as
-      { channel: string; artifact_type: string; identifier: string; body: unknown; encrypt: boolean } | undefined;
+      .first('channel', 'artifact_type', 'identifier', 'body', 'encrypt', 'credential_refs') as
+      { channel: string; artifact_type: string; identifier: string; body: unknown; encrypt: boolean; credential_refs: string[] | string | null } | undefined;
     if (!row || row.channel !== 'profile' || `profile:${row.identifier}` !== artifactKey) refused('staleProfileRef', 'Unknown profile artifact', 409);
     const artifact = storedArtifactOf(row!);
     const render = await loadRenderContext(trx, tenantId, device.deviceId);
     if (!render) refused('staleProfileRef', 'The device is no longer under management', 409);
     const secrets = new Map<string, Buffer>();
+    const credentialBuffers: Buffer[] = [];
     try {
-      const rendered = renderedHash(artifact, render!.vars);
+      const refs = uuidArray(row!.credential_refs);
+      const credentials = refs.length ? credentialsFor(render!.device.credentials, artifactKey, hash) : undefined;
+      const credentialSecrets = refs.length
+        ? await openCredentialSecrets(trx, tenantId, device.deviceId, refs, credentials ?? {}, credentialBuffers) : undefined;
+      const rendered = renderedHash(artifact, render!.vars, credentials);
       const raw = artifact.artifactType === 'raw.profile';
       for (const [id, value] of await readSecrets(trx, tenantId, [...secretRefsOf(artifact.body)].sort(), raw)) secrets.set(id, value);
-      const profile = profilePlist(artifact, render!.vars, rendered, secrets, appleCatalog());
+      const profile = profilePlist(artifact, render!.vars, rendered, secrets, appleCatalog(), credentialSecrets, credentials);
       return { profile, containsSecrets: artifact.encrypt || secrets.size > 0 };
     } catch (err) {
       // Key and variable names only: never a value.
@@ -89,6 +108,7 @@ export const policyProfileSource: ProfileSource<Knex.Transaction> = {
       throw err;
     } finally {
       for (const b of secrets.values()) b.fill(0);
+      for (const b of credentialBuffers) b.fill(0);
     }
   },
 };

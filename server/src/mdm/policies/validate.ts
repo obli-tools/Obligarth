@@ -1,7 +1,7 @@
 import {
   POLICY_CONTENT_FORMAT, POLICY_MAX_CONTENT_BYTES, POLICY_MAX_ITEMS, POLICY_MAX_SECRET_VALUE_LENGTH, POLICY_VALIDATION_CODES, RAW_PROFILE_TYPE,
   SETTING_KEY_MAX, artifactOf, base64Bytes, identifierFits, isSecretRef, isSecretValue, keysFor, looksLikeSecretMarker, settingKeysOf, subkeyNamed,
-  PAYLOAD_REF_MARKER, isPayloadRef, pickVariant, typedValueKind, variablesInString,
+  CREDENTIAL_ITEM_TYPE, PAYLOAD_REF_MARKER, isPayloadRef, pickVariant, typedValueKind, variablesInString,
   type AppleItem, type JsonValue, type PolicyContentV1, type PolicyValidationCode, type PolicyValidationIssue,
   type PayloadRefSpec, type PolicyVersionSummary, type SchemaEntry, type SchemaFamily, type SchemaKey,
 } from '@obligarth/shared';
@@ -62,6 +62,26 @@ export interface ValidateOptions {
   android?: AndroidValidationOptions;
   /** The section of the bridge agent (lot PONT-POL): the floor of its wipe threshold; absent: the Android default floor. */
   legacyAgent?: LegacyAgentValidationOptions;
+  /** The credential templates of the tenant (lot P0-3, T4; id lower case → state and platforms), loaded by the caller
+   *  (credentialTemplateFactsFor). Absent: the credential.identity items are not checked against them (the trial of a
+   *  raw profile's conversion: the submission checks them again). */
+  credentialTemplates?: ReadonlyMap<string, CredentialTemplateFact>;
+}
+
+/** What the validation reads of a credential template. */
+export interface CredentialTemplateFact { state: string; platforms: readonly string[] }
+
+const TEMPLATE_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The issue of a credential.identity item against the tenant's templates (null: none): the template exists, is
+ *  active, and serves the Apple platform. */
+export function credentialItemIssue(values: Record<string, unknown> | undefined, templates: ReadonlyMap<string, CredentialTemplateFact>):
+  'credential_unknown' | 'credential_platform' | null {
+  const id = values?.templateId;
+  if (typeof id !== 'string' || !TEMPLATE_ID_RE.test(id)) return 'credential_unknown';
+  const t = templates.get(id.toLowerCase());
+  if (!t || t.state !== 'active') return 'credential_unknown';
+  return t.platforms.includes('apple') ? null : 'credential_platform';
 }
 
 /** What identifies a stored raw profile item: the canonical JSON of the item (its note apart). */
@@ -232,7 +252,12 @@ function checkValue(x: ValueCtx, key: SchemaKey, value: unknown, path: Array<str
     return;
   }
   if (looksLikeSecretMarker(value)) { x.c.add(x.itemId, at, 'secret_not_allowed'); return; }
-  if (key.assetReference && x.family === 'declaration') { x.c.add(x.itemId, at, 'asset_not_supported'); return; }
+  // An asset reference of a declaration: only a reference to a credential.identity item where the overlay declares one
+  // (lot P0-3, T9: the compilation names its DDM asset); any other value still needs an asset Obligarth does not serve.
+  if (key.assetReference && x.family === 'declaration' && !(looksLikePayloadRef(value) && hasPayloadRefSpec(x, schemaPath))) {
+    x.c.add(x.itemId, at, 'asset_not_supported');
+    return;
+  }
   if (checkPayloadRef(x, key, value, path, schemaPath, depth)) return;
 
   switch (key.type) {
@@ -300,6 +325,12 @@ function checkValue(x: ValueCtx, key: SchemaKey, value: unknown, path: Array<str
     default:
       checkNoSecretInside(x, value, path, depth + 1);
   }
+}
+
+/** Does the overlay of the item's type declare a reference at this key? */
+function hasPayloadRefSpec(x: ValueCtx, schemaPath: string[]): boolean {
+  const refs = x.o.catalog.overlay(x.type).payloadRefs;
+  return !!refs && Object.prototype.hasOwnProperty.call(refs, schemaPath.join('.'));
 }
 
 /** A reference to another item (lot P0-2, tranche T8), before the type of the key: true when the value was handled.
@@ -579,6 +610,11 @@ export function validatePolicyContent(raw: unknown, o: ValidateOptions): Validat
         checkDictionary(x, keysFor(entry, values as Record<string, JsonValue>), values, ['values'], [], 1, { required: d.merge !== 'keyed' });
         checkVariants(x, entry, values);
       }
+      // A credential.identity item (lot P0-3, T4) names an active template of the tenant serving the Apple platform.
+      if (type === CREDENTIAL_ITEM_TYPE && o.credentialTemplates) {
+        const issue = credentialItemIssue(values, o.credentialTemplates);
+        if (issue) c.add(itemId, 'values.templateId', issue);
+      }
     }
     for (const part of keys.parts) {
       const at = part.key !== null ? `values.${part.key}` : 'type';
@@ -600,7 +636,8 @@ export function validatePolicyContent(raw: unknown, o: ValidateOptions): Validat
   for (const r of c.payloadRefs) {
     const target = known.get(r.ref);
     if (!target || target.remove) c.add(r.itemId, r.path, 'payload_ref_unknown');
-    else if (!r.spec.accepts.includes(target.type)) c.add(r.itemId, r.path, 'payload_ref_type');
+    // A credential identity only where the key takes one (lot P0-3, T4: its own code, for the console).
+    else if (!r.spec.accepts.includes(target.type)) c.add(r.itemId, r.path, target.type === CREDENTIAL_ITEM_TYPE ? 'credential_not_allowed' : 'payload_ref_type');
   }
   content.sections.apple = { items };
   return done(c.issues.length ? null : content);

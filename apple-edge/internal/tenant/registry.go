@@ -265,10 +265,13 @@ func (r *Registry) load(ctx context.Context, key string) (*Tenant, time.Time, er
 	return t, t.UpdatedAt, nil
 }
 
+// loadCrypto loads the MDM identity CAs of a tenant. Only the mdm_identity
+// CAs enter t.Roots: a credential CA (lot P0-3) issues Wi-Fi or VPN
+// certificates that must never be accepted as an MDM identity.
 func (r *Registry) loadCrypto(ctx context.Context, t *Tenant) error {
 	rows, err := r.db.QueryContext(ctx, `
 SELECT id, status, cert_pem, key_enc FROM apple_edge.tenant_cas
- WHERE tenant_key = $1 AND status IN ('active', 'verify_only')
+ WHERE tenant_key = $1 AND status IN ('active', 'verify_only') AND purpose = 'mdm_identity'
  ORDER BY (status = 'active') DESC, created_at DESC`, t.Key)
 	if err != nil {
 		return err

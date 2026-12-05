@@ -46,3 +46,5 @@ export * from './remote';
 export * from './sites';
 // OS update campaigns (P0-8 §5): catalog of releases, campaigns in rings, adoption.
 export * from './osUpdates';
+// Dynamic certificates (P0-3 §5): CA connectors, credential templates and issuances.
+export * from './pki';

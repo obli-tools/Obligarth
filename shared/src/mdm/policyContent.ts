@@ -180,6 +180,9 @@ export const POLICY_VALIDATION_CODES = [
   // References between the payloads of a version (lot P0-2, tranche T8: {"$payloadRef": "<item id>"}): the item is not in
   // the version (or is a tombstone), its type is not one the key accepts, the key takes no reference.
   'payload_ref_unknown', 'payload_ref_type', 'payload_ref_not_allowed',
+  // Dynamic certificates (lot P0-3): a credential.identity item names a template that does not exist or is retired, a
+  // key takes no credential, the template lacks the platform of the section, the platform is not delivered yet.
+  'credential_unknown', 'credential_not_allowed', 'credential_platform', 'platform_not_supported',
 ] as const;
 export type PolicyValidationCode = typeof POLICY_VALIDATION_CODES[number];
 

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
-  artifactOf, agentRequiredAppKey, settingKeyOf, settingKeysOf, variablesOf,
+  CREDENTIAL_ITEM_TYPE, artifactOf, agentRequiredAppKey, isPayloadRef, settingKeyOf, settingKeysOf, variablesOf,
   LEGACY_AGENT_POLICY_ARTIFACT_KEY,
   type AgentTemplateVariable, type JsonValue, type MergeDescriptor, type PolicyContentV1, type SchemaEntry, type SettingKind,
 } from '@obligarth/shared';
@@ -32,7 +32,9 @@ export { payloadRefsOf, type PayloadCompanion };
 // =============================================================================
 
 /** The types an item referenced by another item of the version no longer contributes alone (D-P02-6). */
-const EMBEDDED_ONLY_TYPES: ReadonlySet<string> = new Set(['com.apple.security.pkcs12']);
+// A credential identity referenced (lot P0-3, T4) is delivered with the payload naming it only: a second profile would
+// enrol a second certificate.
+const EMBEDDED_ONLY_TYPES: ReadonlySet<string> = new Set(['com.apple.security.pkcs12', CREDENTIAL_ITEM_TYPE]);
 
 export interface Contribution {
   settingKey: string;
@@ -94,11 +96,13 @@ export function valueHashOf(value: unknown): string {
   return createHash('sha256').update(canonicalJson(value === undefined ? null : value)).digest('hex');
 }
 
-/** Does a value of a declaration use a key that references an asset (refused at the MVP)? */
+/** Does a value of a declaration use a key that references an asset Obligarth does not serve? A reference to a
+ *  credential.identity item is served as a DDM asset (lot P0-3, T9), the validation accepted it where the overlay allows. */
 function usesAsset(entry: SchemaEntry | undefined, key: string | null, value: unknown): boolean {
   if (!entry || entry.family !== 'declaration' || value === undefined) return false;
   const names = key !== null ? [key] : Object.keys((value ?? {}) as Record<string, unknown>);
-  return names.some((n) => entry.keys.find((k) => k.name === n)?.assetReference === true);
+  const at = (n: string): unknown => (key !== null ? value : (value as Record<string, unknown> | null)?.[n]);
+  return names.some((n) => entry.keys.find((k) => k.name === n)?.assetReference === true && !isPayloadRef(at(n)));
 }
 
 /** The contributions of the content of a policy version. Items whose type the catalog no longer knows still

@@ -34,6 +34,9 @@ export interface PolicyImpact {
   devicesRemoved: number;          // the resource stops applying
   keys: Array<{ settingKey: string; added: number; changed: number; removed: number; notApplicable: number }>;
   artifacts: { installs: number; removals: number; kioskLockChanges: number; appRemovals: number };
+  /** Device certificates the change issues again (lot P0-3, T6): one per credential template of every artifact installed
+   *  or changed (a single-use challenge each). Absent: none. */
+  certificatesReissued?: number;
   conflicts: PolicyConflict[];
   sample: Array<{ deviceId: number; label: string; added: string[]; changed: string[]; removed: string[] }>;  // 50 devices max
   fleetSize: number;

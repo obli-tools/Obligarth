@@ -86,6 +86,10 @@ export interface GuardedActionDef<P = Record<string, unknown>> {
   /** In the transaction of the request, before the action, its approval and its entries are written: the stored
    *  parameters (a typed secret replaced by its reference in the tenant's vault). */
   prepareParams?(trx: Knex.Transaction, tenantId: number, params: Record<string, unknown>, userId: number): Promise<Record<string, unknown>>;
+  /** Optional: the number of items the parameters act on (the certificates of mdm.revoke_credentials, lot P0-3 T6),
+   *  when one device may carry several: the batch and the typed confirmation count the larger of the targets and
+   *  the items. */
+  bulkUnits?(params: P): number;
   /** Capability the requester must hold on each target (team scopes);
    *  platform administrators pass. */
   deviceCapability?: DeviceCapability;

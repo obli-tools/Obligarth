@@ -74,6 +74,8 @@ export interface ChannelArtifact {
   rendered: string | null;
   /** Why the artifact cannot be delivered as compiled or rendered (codes, never a value); empty: deliverable. */
   problems: string[];
+  /** The credential templates the artifact cites (lot P0-3, T4): mdm_artifacts.credential_refs; absent: none. */
+  credentialRefs?: string[];
 }
 
 /** A device given to a provider: its facts and the settings the provider claims. */
@@ -98,7 +100,10 @@ export interface ArtifactChannelProvider {
   /** The devices it serves; absent: every device. */
   servesDevice?(device: ResolutionDevice): boolean;
   /** The artifacts of each device given (in memory, no I/O). A device absent from the result wants nothing. */
-  compile(devices: ChannelDevice[], ctx: DeliveryContext): Map<number, ChannelArtifact[]>;
+  compile(devices: ChannelDevice[], ctx: DeliveryContext, prepared?: unknown): Map<number, ChannelArtifact[]>;
+  /** Reads, before compile, what the compilation of these devices needs from the database (the credential templates
+   *  their settings cite, lot P0-3 T4); its result is given to compile as `prepared`. */
+  prepare?(trx: Knex.Transaction, tenantId: number, devices: ChannelDevice[]): Promise<unknown>;
   /** After the desired state is written and before the aggregate state: `wanted` lists, per device, the keys of
    *  the provider's artifacts it wants (the licence gate of the Apple apps). */
   beforeRollup?(trx: Knex.Transaction, tenantId: number, wanted: ReadonlyMap<number, string[]>): Promise<void>;
@@ -239,7 +244,8 @@ export async function writeArtifacts(trx: Knex.Transaction, tenantId: number, ou
     const keys = new Map<number, string[]>();
     wantedByProvider.set(p, keys);
     if (!list.length) continue;
-    const compiled = p.compile(list, { ...ctx, tenantId });
+    const prepared = p.prepare ? await p.prepare(trx, tenantId, list) : undefined;
+    const compiled = p.compile(list, { ...ctx, tenantId }, prepared);
     for (const [deviceId, artifacts] of compiled) {
       const mine = wanted.get(deviceId);
       if (!mine) continue;
@@ -276,6 +282,7 @@ export async function writeArtifacts(trx: Knex.Transaction, tenantId: number, ou
       await trx('mdm_artifacts').insert(fresh.slice(i, i + 100).map((a) => ({
         tenant_id: tenantId, hash: a.hash, channel: a.channel, artifact_type: a.artifactType, identifier: a.identifier,
         body: JSON.stringify(a.body), secret_refs: trx.raw('?::uuid[]', [a.secretRefs]), has_variables: a.hasVariables, encrypt: a.encrypt,
+        credential_refs: trx.raw('?::uuid[]', [a.credentialRefs ?? []]),
       }))).onConflict(['tenant_id', 'hash']).ignore();
     }
   }

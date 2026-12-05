@@ -54,6 +54,9 @@ export const TENANT_CAPABILITIES = [
   'mdm.bench.operate',
   // Manage OS update campaigns (P0-8: create, launch, pause, cancel, emergency stop); reading needs none.
   'mdm.updates.manage',
+  // Manage the certificate authorities, the credential templates and the issued certificates (P0-3: connectors, SCEP
+  // and ACME templates, renewal, revocation); reading them needs settings or this one.
+  'mdm.certificates.manage',
 ] as const;
 
 export type TenantCapability = typeof TENANT_CAPABILITIES[number];
@@ -79,6 +82,7 @@ export const TENANT_CAPABILITY_LABELS: Record<TenantCapability, string> = {
   'mdm.bench.manage':      'Enrollment · Bench stations and provisioning history',
   'mdm.bench.operate':     'Enrollment · Bench operation (unused: no bench session since 28/11/2026)',
   'mdm.updates.manage':    'MDM · OS update campaigns',
+  'mdm.certificates.manage': 'MDM · Certificate authorities and dynamic certificates',
 };
 
 /** Device capabilities. 'monitor' is the baseline every team permission row

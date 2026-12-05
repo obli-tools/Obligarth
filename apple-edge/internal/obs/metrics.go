@@ -338,6 +338,9 @@ type Metrics struct {
 	OutboxOldest      *GaugeVec
 	SCEPRequests      *CounterVec
 	SCEPRejected      *CounterVec
+	PKIIssued         *CounterVec
+	ACMERejected      *CounterVec
+	CRLAge            *GaugeVec
 	DBPoolInUse       *GaugeVec
 	DBPoolWait        *GaugeVec
 	RegistryTenants   *GaugeVec
@@ -371,7 +374,10 @@ func NewMetrics() *Metrics {
 		OutboxPending:     r.Gauge("apple_edge_outbox_pending", "Events not consumed yet (sampled)."),
 		OutboxOldest:      r.Gauge("apple_edge_outbox_oldest_pending_seconds", "Age of the oldest event not consumed yet (sampled)."),
 		SCEPRequests:      r.Counter("apple_edge_scep_requests_total", "SCEP requests.", "tenant", "operation", "outcome"),
-		SCEPRejected:      r.Counter("apple_edge_scep_challenges_rejected_total", "SCEP enrollments refused.", "tenant", "reason"),
+		SCEPRejected:      r.Counter("apple_edge_scep_challenges_rejected_total", "SCEP enrollments refused.", "tenant", "reason", "purpose"),
+		PKIIssued:         r.Counter("apple_edge_pki_issued_total", "Credential certificates issued by the credential CAs.", "tenant"),
+		ACMERejected:      r.Counter("apple_edge_acme_rejected_total", "ACME requests refused (JWS, nonce, identifier, attestation, CSR).", "tenant", "reason"),
+		CRLAge:            r.Gauge("apple_edge_crl_age_seconds", "Age of the oldest CRL of a live credential CA (sampled)."),
 		DBPoolInUse:       r.Gauge("apple_edge_db_pool_in_use", "Connections in use.", "pool"),
 		DBPoolWait:        r.Gauge("apple_edge_db_pool_wait_seconds_total", "Total time waited for a connection.", "pool"),
 		RegistryTenants:   r.Gauge("apple_edge_registry_tenants", "Tenants in the registry snapshot by state.", "state"),

@@ -7,9 +7,10 @@ import {
   EdgeAcceptedW, EdgeAccountDrivenW, EdgeAdeAssignW, EdgeAdeProfileW, EdgeAdeTokenListW, EdgeAdeTokenW, EdgeCancelResponseW,
   EdgeCaRotationW, EdgeChallengeW, EdgeEnqueueResponseW, EdgeEnrollmentConfigW, EdgeEnrollmentDetailW, EdgeEnrollmentListW,
   EdgeFreezeW, EdgeLogRefsW, EdgeMachineInfoCheckW, EdgePushCertInfoW, EdgePushCertListW, EdgePushCsrW, EdgePushResultsW,
-  EdgeReenrollAllowanceW, EdgeReenrollWithdrawnW, EdgeReleaseResultW, EdgeRevealedSecretW, EdgeRevokeW, EdgeStatusW, EdgeTenantCreatedW, EdgeTenantInfoW, EdgeTenantListW,
-  EdgeTenantStateW, EdgeTransferW,
-  type EdgeAdeToken, type EdgeCaRotation, type EdgeChallenge, type EdgeChallengeRequest, type EdgeEnqueueRequest,
+  EdgeCredentialCaW, EdgeCredentialRetiredW, EdgeCredentialRotationW, EdgeReenrollAllowanceW, EdgeReenrollWithdrawnW, EdgeReleaseResultW, EdgeRevealedSecretW, EdgeRevokeW, EdgeStatusW, EdgeTenantCreatedW, EdgeTenantInfoW, EdgeTenantListW,
+  EdgeTenantStateW, EdgeTransferW, EdgeRaIdentityW, type EdgeRaIdentity,
+  type EdgeAdeToken, type EdgeCaRotation, type EdgeChallenge, type EdgeChallengeRequest, type EdgeCredentialCa, type EdgeCredentialChallengeRequest, type EdgeCredentialRetired,
+  type EdgeCredentialRotation, type EdgeEnqueueRequest, type EdgeRevoke, type EdgeRevokeReason,
   type EdgeEnqueueResponse, type EdgeEnrollment, type EdgeEnrollmentConfig, type EdgeEnrollmentDetail, type EdgeMachineInfoCheck,
   type EdgePushCertInfo, type EdgePushCsr, type EdgePushOutcome, type EdgeReenrollAllowance, type EdgeReleaseResult, type EdgeRevealedSecret, type EdgeStatus,
   type EdgeTenantCreated, type EdgeTenantInfo, type EdgeTenantSummary, type EdgeTransferRequest,
@@ -103,7 +104,21 @@ export interface AppleEdgeClient {
   allowReenroll(key: string, enrollmentId: string, ttlSeconds: number, o: EdgeCallOptions): Promise<EdgeReenrollAllowance>;
   withdrawReenroll(key: string, enrollmentId: string, o: EdgeCallOptions): Promise<boolean>;
   purgeEnrollment(key: string, enrollmentId: string, o: EdgeCallOptions): Promise<void>;
-  revokeCertificate(key: string, sha256: string, reason: string, o: EdgeCallOptions): Promise<void>;
+  /** Revokes an identity or a credential certificate (lot P0-3: its RFC 5280 reason goes into the CRL of its CA). */
+  revokeCertificate(key: string, sha256: string, reason: EdgeRevokeReason, o: EdgeCallOptions): Promise<EdgeRevoke>;
+  // ── Credential CAs (lot P0-3) ─────────────────────────────────────────────
+  createCredentialCa(key: string, caRef: string, o: EdgeCallOptions): Promise<{ created: boolean; ca: EdgeCredentialCa }>;
+  /** The "CA" of an EST connector (T10): the URL of its EST server and the anchors of the client PKI; no key. */
+  createEstCredentialCa(key: string, caRef: string, est: { estUrl: string; anchorPem: string }, o: EdgeCallOptions): Promise<{ created: boolean; ca: EdgeCredentialCa }>;
+  /** Imports the RA identity of an EST connector (PKCS#12 in base64 and its password): sealed by apple-edge, never
+   *  returned. The body is never logged. */
+  putRaIdentity(key: string, caRef: string, ra: { pkcs12: string; password: string }, o: EdgeCallOptions): Promise<EdgeRaIdentity>;
+  rotateCredentialCa(key: string, caRef: string, o: EdgeCallOptions): Promise<EdgeCredentialRotation>;
+  retireCredentialCa(key: string, caRef: string, o: EdgeCallOptions): Promise<EdgeCredentialRetired>;
+  /** The challenge in clear: returned here only, never logged nor stored by the caller in clear. */
+  createCredentialChallenge(key: string, caRef: string, body: EdgeCredentialChallengeRequest, o: EdgeCallOptions): Promise<EdgeChallenge>;
+  /** The DER CRL of the connector's active CA, or of one of its CAs (caId). */
+  fetchCredentialCrl(key: string, caRef: string, caId: string | null, o: EdgeCallOptions): Promise<Buffer>;
   revealDeviceSecret(key: string, ref: string, body: { reason: string; approval_ref: string }, o: EdgeCallOptions): Promise<EdgeRevealedSecret>;
   // ── Commands ──────────────────────────────────────────────────────────────
   enqueueCommand(key: string, body: EdgeEnqueueRequest, o: EdgeCallOptions): Promise<{ created: boolean; result: EdgeEnqueueResponse }>;
@@ -446,10 +461,49 @@ export function createAppleEdgeClient(opts: AppleEdgeClientOptions): AppleEdgeCl
     purgeEnrollment: (key, enrollmentId, o) => none({
       method: 'DELETE', path: `${t(key)}/enrollments/${seg(enrollmentId)}`, route: 'DELETE /tenants/{key}/enrollments/{id}', schema: null, idempotent: true,
     }, o),
-    revokeCertificate: (key, sha256, reason, o) => none({
+    revokeCertificate: (key, sha256, reason, o) => call({
       method: 'POST', path: `${t(key)}/certificates/${seg(sha256)}/revoke`, route: 'POST /tenants/{key}/certificates/{sha256}/revoke',
       body: { reason }, schema: EdgeRevokeW, idempotent: true,
     }, o),
+    async createCredentialCa(key, caRef, o) {
+      const r = await callRaw({
+        method: 'POST', path: `${t(key)}/credential-cas`, route: 'POST /tenants/{key}/credential-cas', body: { ca_ref: String(caRef).toLowerCase() },
+        schema: EdgeCredentialCaW, timeoutMs: 30_000, idempotent: true,
+      }, o);
+      return { created: r.status === 201, ca: r.data as EdgeCredentialCa };
+    },
+    async createEstCredentialCa(key, caRef, est, o) {
+      const r = await callRaw({
+        method: 'POST', path: `${t(key)}/credential-cas`, route: 'POST /tenants/{key}/credential-cas',
+        body: { ca_ref: String(caRef).toLowerCase(), kind: 'est', est_url: est.estUrl, anchor_pem: est.anchorPem },
+        schema: EdgeCredentialCaW, timeoutMs: 30_000, idempotent: true,
+      }, o);
+      return { created: r.status === 201, ca: r.data as EdgeCredentialCa };
+    },
+    putRaIdentity: (key, caRef, ra, o) => call({
+      method: 'PUT', path: `${t(key)}/credential-cas/${seg(caRef)}/ra-identity`, route: 'PUT /tenants/{key}/credential-cas/{ref}/ra-identity',
+      body: { pkcs12: ra.pkcs12, password: ra.password }, schema: EdgeRaIdentityW, timeoutMs: 30_000, idempotent: true,
+    }, o),
+    rotateCredentialCa: (key, caRef, o) => call({
+      method: 'POST', path: `${t(key)}/credential-cas/${seg(caRef)}/rotate`, route: 'POST /tenants/{key}/credential-cas/{ref}/rotate',
+      schema: EdgeCredentialRotationW, timeoutMs: 30_000, idempotent: false,
+    }, o),
+    retireCredentialCa: (key, caRef, o) => call({
+      method: 'DELETE', path: `${t(key)}/credential-cas/${seg(caRef)}`, route: 'DELETE /tenants/{key}/credential-cas/{ref}',
+      schema: EdgeCredentialRetiredW, timeoutMs: 30_000, idempotent: true,
+    }, o),
+    createCredentialChallenge: (key, caRef, body, o) => call({
+      method: 'POST', path: `${t(key)}/credential-cas/${seg(caRef)}/challenges`, route: 'POST /tenants/{key}/credential-cas/{ref}/challenges',
+      body, schema: EdgeChallengeW, idempotent: false,
+    }, o),
+    async fetchCredentialCrl(key, caRef, caId, o) {
+      const q = caId ? `?ca=${seg(caId)}` : '';
+      const r = await callRaw({
+        method: 'GET', path: `${t(key)}/credential-cas/${seg(caRef)}/crl${q}`, route: 'GET /tenants/{key}/credential-cas/{ref}/crl', schema: null,
+        idempotent: true, raw: true,
+      }, o);
+      return r.data as Buffer;
+    },
     revealDeviceSecret: (key, ref, body, o) => call({
       method: 'POST', path: `${t(key)}/device-secrets/${seg(ref)}/reveal`, route: 'POST /tenants/{key}/device-secrets/{ref}/reveal', body,
       schema: EdgeRevealedSecretW, idempotent: false,

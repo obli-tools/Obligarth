@@ -5,7 +5,9 @@ import { loadDevices } from '../policies/loader';
 import { variableValue, type ResolutionDevice } from '../policies/resolver';
 import type { ArtifactChannelProvider, ChannelArtifact } from '../policies/artifacts';
 import { appleCatalog } from './catalog';
-import { compileApple } from './compile';
+import { compileApple, type CredentialTemplateCompileFacts } from './compile';
+import { citedTemplateIds, loadCredentialCompileFacts } from '../pki/compileFacts';
+import { credentialsFor } from '../pki/context';
 import { renderedHash, type StoredArtifact } from './render';
 import { requestArtifactReconcile } from './requests';
 import { RenderError, type VariableValues } from './variables';
@@ -77,6 +79,13 @@ export type AppLicenseGate = (trx: Knex.Transaction, tenantId: number, deviceIds
 let licenseGate: AppLicenseGate | null = null;
 export function registerAppLicenseGate(fn: AppLicenseGate): void { licenseGate = fn; }
 
+/** The credential gate of the profiles (lot P0-3, T5, §4.4 point 6, mdm/pki/issuance.ts): called with the devices
+ *  whose wanted state was written; a profile citing a template without a live issuance for its version waits
+ *  ('pending', credential_pending) while one is prepared. */
+export type CredentialGate = (trx: Knex.Transaction, tenantId: number, deviceIds: number[]) => Promise<void>;
+let credentialGate: CredentialGate | null = null;
+export function registerCredentialGate(fn: CredentialGate): void { credentialGate = fn; }
+
 /** Is this artifact an app's (its command, or its declaration app.managed)? */
 export const isAppArtifactKey = (key: string): boolean => key.startsWith('app:') || key.startsWith('ddm:obg.cfg.pol-app.managed.');
 
@@ -93,8 +102,14 @@ export const appleArtifactProvider: ArtifactChannelProvider = {
   // (the fictitious device of an enrollment profile) is Apple's.
   servesDevice: (d) => d.channel === undefined || d.channel === 'apple_mdm',
   removedAtOnce: (channel) => channel === 'setting',
-  compile(devices, ctx) {
+  // The credential templates the settings cite (lot P0-3, T4): read once for the devices of the pass.
+  async prepare(trx, tenantId, devices) {
+    const ids = citedTemplateIds(devices.flatMap((d) => d.settings));
+    return ids.length ? loadCredentialCompileFacts(trx, tenantId, ids) : undefined;
+  },
+  compile(devices, ctx, prepared) {
     const catalog = appleCatalog();
+    const credentialTemplates = prepared instanceof Map ? prepared as ReadonlyMap<string, CredentialTemplateCompileFacts> : undefined;
     const out = new Map<number, ChannelArtifact[]>();
     // The rendered hash: one per artifact when it has no variable, else one per device.
     const plainRendered = new Map<string, string | RenderError>();
@@ -102,20 +117,25 @@ export const appleArtifactProvider: ArtifactChannelProvider = {
       const mine: ChannelArtifact[] = [];
       out.set(device.id, mine);
       let vars: VariableValues | null = null;
-      for (const a of compileApple(settings, catalog, { organization: ctx.tenant.name, device: { ownership: device.ownership, mode: device.mode } })) {
+      for (const a of compileApple(settings, catalog, {
+        organization: ctx.tenant.name, device: { ownership: device.ownership, mode: device.mode }, credentialTemplates,
+      })) {
         const problems = [...a.problems];
         let rendered: string | null = null;
         if (problems.length === 0) {
           const stored: StoredArtifact = { channel: a.channel, artifactType: a.artifactType, identifier: a.identifier, body: a.body, encrypt: a.encrypt };
-          let r: string | RenderError | undefined = a.hasVariables ? undefined : plainRendered.get(a.hash);
+          // A profile citing a template is rendered per device: its body names the device's issuance (lot P0-3, T5).
+          const perDevice = a.hasVariables || (a.credentialRefs?.length ?? 0) > 0;
+          let r: string | RenderError | undefined = perDevice ? undefined : plainRendered.get(a.hash);
           if (r === undefined) {
             try {
-              r = renderedHash(stored, a.hasVariables ? (vars ??= variablesFor(device, ctx.tenant)) : {});
+              const credentials = a.credentialRefs?.length ? credentialsFor(device.credentials, a.artifactKey, a.hash) : undefined;
+              r = renderedHash(stored, a.hasVariables ? (vars ??= variablesFor(device, ctx.tenant)) : {}, credentials);
             } catch (err) {
               if (!(err instanceof RenderError)) throw err;
               r = err;
             }
-            if (!a.hasVariables) plainRendered.set(a.hash, r);
+            if (!perDevice) plainRendered.set(a.hash, r);
           }
           if (r instanceof RenderError) problems.push(`render:${r.code}`);
           else rendered = r;
@@ -129,6 +149,10 @@ export const appleArtifactProvider: ArtifactChannelProvider = {
     const apps: number[] = [];
     for (const [deviceId, keys] of wanted) if (keys.some(isAppArtifactKey)) apps.push(deviceId);
     if (apps.length && licenseGate) await licenseGate(trx, tenantId, apps.sort((a, b) => a - b));
+    const profiles: number[] = [];
+    // A profile or a declaration (lot P0-3, T9: its credential delivered as a DDM asset) may cite a template.
+    for (const [deviceId, keys] of wanted) if (keys.some((k) => k.startsWith('profile:') || k.startsWith('ddm:'))) profiles.push(deviceId);
+    if (profiles.length && credentialGate) await credentialGate(trx, tenantId, profiles.sort((a, b) => a - b));
   },
   async onDesiredChanged(trx, tenantId, _deviceIds, change) {
     const ddm = change.byChannel.get('ddm') ?? [];

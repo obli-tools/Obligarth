@@ -23,6 +23,7 @@ import (
 	"github.com/micromdm/nanomdm/service/nanomdm"
 	"github.com/micromdm/nanomdm/storage/pgsql"
 
+	"github.com/MeeJay/Obligarth/apple-edge/internal/acme"
 	"github.com/MeeJay/Obligarth/apple-edge/internal/ade"
 	"github.com/MeeJay/Obligarth/apple-edge/internal/api"
 	"github.com/MeeJay/Obligarth/apple-edge/internal/apns"
@@ -33,6 +34,7 @@ import (
 	"github.com/MeeJay/Obligarth/apple-edge/internal/migrate"
 	"github.com/MeeJay/Obligarth/apple-edge/internal/obs"
 	"github.com/MeeJay/Obligarth/apple-edge/internal/outbox"
+	"github.com/MeeJay/Obligarth/apple-edge/internal/pki"
 	"github.com/MeeJay/Obligarth/apple-edge/internal/queue"
 	"github.com/MeeJay/Obligarth/apple-edge/internal/ratelimit"
 	"github.com/MeeJay/Obligarth/apple-edge/internal/scep"
@@ -75,6 +77,8 @@ type App struct {
 	Push     *apns.Scheduler
 	APNs     *apns.Factory
 	ADE      *ade.Service
+	PKI      *pki.Service
+	ACME     *acme.Server
 	ADESync  *ade.Supervisor
 	Relay    *ddm.Relay
 
@@ -107,6 +111,9 @@ type Options struct {
 	ADEReconcile     time.Duration
 	DDMTimeout       time.Duration
 	DisableAlertJobs bool
+	// ACMEAttestationRoots are extra roots trusted for device-attest-01
+	// (tests only; production trusts the Apple Enterprise Attestation root).
+	ACMEAttestationRoots []*x509.Certificate
 }
 
 // SecretFileError names the variable of a secret file that could not be
@@ -299,8 +306,18 @@ func StartWithOptions(ctx context.Context, cfg *config.Config, sec Secrets, logg
 	a.Verifier = mdm.NewVerifier(a.DB, a.Registry, a.Out, logger, a.Metrics)
 	a.Surface = mdm.NewSurface(cfg, a.Registry, guard, a.Verifier, logger, a.Metrics)
 	a.Queue = &queue.Queue{DB: a.DB, Upstream: nanoStore, Secrets: secrets, Out: a.Out}
+	a.PKI = &pki.Service{DB: a.DB, Keys: a.Keys, Out: a.Out, Logger: logger, Metrics: a.Metrics, PublicBase: cfg.PublicBase, CAYears: cfg.CAYears}
+	a.Surface.SetPKI(a.PKI)
+	acmeRoots, err := acme.AppleRoots(opt.ACMEAttestationRoots...)
+	if err != nil {
+		return fail(err)
+	}
+	a.ACME = &acme.Server{DB: a.DB, PKI: a.PKI, Keys: a.Keys, Logger: logger, Metrics: a.Metrics, PublicBase: cfg.PublicBase,
+		Attest: &acme.Verifier{Roots: acmeRoots}}
+	a.Surface.SetACME(a.ACME)
 	a.Tenants = &tenant.Service{Reg: a.Registry, DB: a.DB, Keys: a.Keys, Out: a.Out, Logger: logger,
-		CAYears: cfg.CAYears, RetireAfter: cfg.RetireAfter, PublicBase: cfg.PublicBase, Metrics: a.Metrics}
+		CAYears: cfg.CAYears, RetireAfter: cfg.RetireAfter, PublicBase: cfg.PublicBase, Metrics: a.Metrics,
+		FinalCRL: a.PKI.FinalTenantCRL}
 
 	// APNs: the upstream push service selects the certificate by topic;
 	// the provider factory and the scheduler are apple-edge's.
@@ -355,7 +372,7 @@ func StartWithOptions(ctx context.Context, cfg *config.Config, sec Secrets, logg
 		BaseURL: cfg.ADEBaseURL, UserAgent: "Obligarth-apple-edge/" + version, HTTP: ade.NewHTTPClient(cfg.ADEProtocolVersion), Trust: miTrust}
 
 	a.API = &api.Server{Cfg: cfg, DB: a.DB, Keys: a.Keys, Tenants: a.Tenants, Reg: a.Registry, Queue: a.Queue, Disabler: nanoStore,
-		Secrets: secrets, Out: a.Out, Verifier: a.Verifier, Push: a.Push, ADE: a.ADE, Logger: logger, Metrics: a.Metrics,
+		Secrets: secrets, Out: a.Out, Verifier: a.Verifier, Push: a.Push, ADE: a.ADE, PKI: a.PKI, Logger: logger, Metrics: a.Metrics,
 		Health: a.Health, Version: version}
 	if err := a.API.SetTokens(sec.APITokens...); err != nil {
 		return fail(err)
@@ -451,6 +468,15 @@ func (a *App) startJobs(ctx context.Context, hub *store.Hub, registryNotes <-cha
 		if err == nil {
 			_, err = ade.PurgeMachineInfoChecks(ctx, a.DB)
 		}
+		if err == nil {
+			_, err = acme.Purge(ctx, a.DB)
+		}
+		return err
+	})
+	// CRLs of the credential CAs: a day old, missing a revocation, or never
+	// written (each CA under TryXactLock("crl:<ca>")).
+	a.every(ctx, "crl-refresh", PurgeInterval, func(ctx context.Context) error {
+		_, err := a.PKI.RefreshDue(ctx)
 		return err
 	})
 	a.every(ctx, "command-retention", RetentionInterval, func(ctx context.Context) error {

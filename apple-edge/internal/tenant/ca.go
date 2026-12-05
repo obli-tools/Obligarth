@@ -17,6 +17,13 @@ const CAKeyBits = 3072
 // with pathlen 0. The same key pair decrypts the SCEP envelopes, hence
 // keyEncipherment.
 func NewCA(key string, years int, now time.Time) (*x509.Certificate, *rsa.PrivateKey, error) {
+	return NewNamedCA("Obligarth Device CA "+key, key, years, now)
+}
+
+// NewNamedCA generates a tenant CA with the given common name and
+// organizational unit (the tenant key): the MDM identity CA, or a
+// credential CA of lot P0-3 ("Obligarth Credential CA <key>/<ref>").
+func NewNamedCA(commonName, key string, years int, now time.Time) (*x509.Certificate, *rsa.PrivateKey, error) {
 	priv, err := rsa.GenerateKey(rand.Reader, CAKeyBits)
 	if err != nil {
 		return nil, nil, err
@@ -28,7 +35,7 @@ func NewCA(key string, years int, now time.Time) (*x509.Certificate, *rsa.Privat
 	tmpl := &x509.Certificate{
 		SerialNumber: serial,
 		Subject: pkix.Name{
-			CommonName:         "Obligarth Device CA " + key,
+			CommonName:         commonName,
 			OrganizationalUnit: []string{key},
 			Organization:       []string{"Obligarth"},
 		},

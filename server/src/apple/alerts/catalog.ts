@@ -80,6 +80,7 @@ export const APPLE_ALERTS = {
   'deadline.ade_token': { scope: 'tenant', severity: 'warning', title: 'ADE token expiring', message: '{label} expires in {daysLeft} day(s) ({notAfter}).' },
   'deadline.vpp_token': { scope: 'tenant', severity: 'warning', title: 'Content token expiring', message: '{label} expires in {daysLeft} day(s) ({notAfter}).' },
   'deadline.device_ca': { scope: 'tenant', severity: 'warning', title: 'Device CA expiring', message: '{label} expires in {daysLeft} day(s) ({notAfter}).' },
+  'deadline.pki_ca': { scope: 'tenant', severity: 'warning', title: 'Certificate authority expiring', message: 'The certificate authority {label} expires in {daysLeft} day(s) ({notAfter}): rotate it before the device certificates stop renewing.' },
   'deadline.mdm_tls_certificate': { scope: 'master', severity: 'warning', title: 'TLS certificate of the device service expiring', message: '{label} expires in {daysLeft} day(s) ({notAfter}).' },
   'deadline.vendor_certificate': { scope: 'master', severity: 'warning', title: 'MDM vendor certificate expiring', message: '{label} expires in {daysLeft} day(s) ({notAfter}).' },
   'deadline.mdm_domain': { scope: 'master', severity: 'warning', title: 'Domain of the device service expiring', message: '{label} expires in {daysLeft} day(s) ({notAfter}).' },

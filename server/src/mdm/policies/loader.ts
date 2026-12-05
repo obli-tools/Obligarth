@@ -1,5 +1,7 @@
 import type { Knex } from 'knex';
-import type { AssignmentTargetScope, JsonValue, PolicyContentV1 } from '@obligarth/shared';
+import { loadDeviceCredentials } from '../pki/context';
+import type { AssignmentTargetScope, CredentialPlatform, JsonValue, PolicyContentV1 } from '@obligarth/shared';
+import type { DeliveryTemplate } from '../pki/deliverers';
 import { appleCatalog, type AppleCatalogView } from '../apple/catalog';
 import { policyContributions, type AppVersionRef, type Contribution } from './contributions';
 import {
@@ -21,6 +23,8 @@ export interface PolicyState {
   tenant: { name: string; slug: string };
   assignments: ResolutionAssignment[];
   resources: Map<string, ResolvedResource>;
+  /** The live ACME templates (P0-3 T8), as ResolutionInput.credentialTemplates: spread with the state. */
+  credentialTemplates?: Map<string, DeliveryTemplate>;
 }
 
 export interface DeviceSet {
@@ -219,7 +223,21 @@ export async function loadPolicyState(q: Knex | Knex.Transaction, tenantId: numb
   const t = await q('tenants').where({ id: tenantId }).first('name', 'slug') as { name: string; slug: string } | undefined;
   const assignments = await loadAssignments(q, tenantId);
   const resources = await loadResources(q, tenantId, assignments, catalog);
-  return { tenantId, tenant: { name: t?.name ?? '', slug: t?.slug ?? '' }, assignments, resources };
+  const credentialTemplates = await loadGatedTemplates(q, tenantId);
+  return { tenantId, tenant: { name: t?.name ?? '', slug: t?.slug ?? '' }, assignments, resources, credentialTemplates };
+}
+
+/** The live templates whose delivery depends on the device: ACME only (iOS and iPadOS 16+, P0-3 T8). SCEP reaches
+ *  every Apple platform, and the validation refuses a template that does not name Apple (credential_platform). */
+export async function loadGatedTemplates(q: Knex | Knex.Transaction, tenantId: number): Promise<Map<string, DeliveryTemplate>> {
+  const rows = await q('credential_templates').where({ tenant_id: tenantId, protocol: 'acme' }).whereNot('state', 'retired')
+    .select('id', 'protocol', 'platforms') as Array<{ id: string; protocol: 'acme'; platforms: CredentialPlatform[] | string }>;
+  const out = new Map<string, DeliveryTemplate>();
+  for (const r of rows) {
+    const platforms = Array.isArray(r.platforms) ? r.platforms : String(r.platforms ?? '').replace(/[{}]/g, '').split(',').filter(Boolean) as CredentialPlatform[];
+    out.set(String(r.id).toLowerCase(), { id: String(r.id).toLowerCase(), protocol: r.protocol, platforms });
+  }
+  return out;
 }
 
 /**
@@ -314,6 +332,8 @@ export async function loadDevices(q: Knex | Knex.Transaction, tenantId: number, 
   const groupIds = [...new Set(devices.map((d) => d.groupId).filter((g): g is number => g !== null))];
   const groupAncestors = await loadGroupAncestors(q, tenantId, groupIds);
   const selfService = await loadSelfServiceRequests(q, tenantId, deviceIds === null ? null : devices.map((d) => d.id));
+  const credentials = await loadDeviceCredentials(q, tenantId, deviceIds === null ? null : devices.map((d) => d.id));
+  for (const d of devices) { const c = credentials.get(d.id); if (c) d.credentials = c; }
   return { devices, groupAncestors, selfService };
 }
 
@@ -383,5 +403,6 @@ export async function loadResolutionInput(q: Knex | Knex.Transaction, tenantId: 
   const s = state ?? await loadPolicyState(q, tenantId, catalog);
   const set = await loadDevices(q, tenantId, deviceIds);
   return { tenantId, tenant: s.tenant, devices: set.devices, groupAncestors: set.groupAncestors,
-    assignments: s.assignments, resources: s.resources, catalog, selfService: set.selfService };
+    assignments: s.assignments, resources: s.resources, catalog, selfService: set.selfService,
+    ...(s.credentialTemplates ? { credentialTemplates: s.credentialTemplates } : {}) };
 }

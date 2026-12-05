@@ -66,7 +66,8 @@ export interface PayloadRefSpec {
   accepts: string[];
   /** An array of references. */
   many?: boolean;
-  /** Types planned but disabled (scep, acme until P0-3): shown greyed by the picker. */
+  /** Types planned but not offered yet: shown greyed by the picker (none since P0-3 T4: SCEP and ACME go through a
+   *  credential.identity item). */
   planned?: string[];
 }
 

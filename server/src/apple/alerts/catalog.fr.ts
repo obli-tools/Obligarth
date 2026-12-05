@@ -53,6 +53,7 @@ export const APPLE_ALERTS_FR: Record<AppleAlertKind, { title: string; message: s
   'deadline.ade_token': { title: 'Jeton ADE bientôt expiré', message: '{label} expire dans {daysLeft} jour(s) ({notAfter}).' },
   'deadline.vpp_token': { title: 'Jeton de contenu bientôt expiré', message: '{label} expire dans {daysLeft} jour(s) ({notAfter}).' },
   'deadline.device_ca': { title: 'CA des appareils bientôt expirée', message: '{label} expire dans {daysLeft} jour(s) ({notAfter}).' },
+  'deadline.pki_ca': { title: 'Autorité de certification bientôt expirée', message: "L'autorité de certification {label} expire dans {daysLeft} jour(s) ({notAfter}) : renouvelez-la avant que les certificats des appareils ne puissent plus être renouvelés." },
   'deadline.mdm_tls_certificate': { title: 'Certificat TLS du service des appareils bientôt expiré', message: '{label} expire dans {daysLeft} jour(s) ({notAfter}).' },
   'deadline.vendor_certificate': { title: 'Certificat d\'éditeur MDM bientôt expiré', message: '{label} expire dans {daysLeft} jour(s) ({notAfter}).' },
   'deadline.mdm_domain': { title: 'Domaine du service des appareils bientôt expiré', message: '{label} expire dans {daysLeft} jour(s) ({notAfter}).' },

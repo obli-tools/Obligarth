@@ -1,5 +1,5 @@
 import {
-  RAW_PROFILE_TYPE, SETTING_TYPE_PREFIX, type AppleSchemaCatalog, type MergeDescriptor, type SchemaEntry, type SchemaKey,
+  CREDENTIAL_ITEM_TYPE, RAW_PROFILE_TYPE, SETTING_TYPE_PREFIX, type AppleSchemaCatalog, type MergeDescriptor, type SchemaEntry, type SchemaKey,
 } from '@obligarth/shared';
 import { APPLE_OVERLAY, OFFERED_TYPES, type TypeOverlay } from './overlay';
 import { APPLE_CATALOG } from './schema/appleCatalog.generated';
@@ -18,6 +18,15 @@ import { APPLE_CATALOG } from './schema/appleCatalog.generated';
 const RAW_ENTRY: SchemaEntry = Object.freeze({
   type: RAW_PROFILE_TYPE, family: 'profile_payload', title: 'Imported profile', multiple: true, keys: [],
   os: { iOS: { introduced: '4.0' }, macOS: { introduced: '10.7' }, tvOS: { introduced: '9.0' }, visionOS: { introduced: '1.1' } },
+}) as SchemaEntry;
+
+/** The identity of a template of dynamic certificates (lot P0-3, T4): synthetic, built like the raw profile. Its only
+ *  value names the template (the console gives the title, i18n). Available where the SCEP payload is. */
+const CREDENTIAL_ENTRY: SchemaEntry = Object.freeze({
+  type: CREDENTIAL_ITEM_TYPE, family: 'profile_payload', title: 'Certificate identity', multiple: true,
+  keys: [{ name: 'templateId', type: 'string', required: true,
+    format: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' }],
+  os: { iOS: { introduced: '4.0' }, macOS: { introduced: '10.7' }, visionOS: { introduced: '1.1' } },
 }) as SchemaEntry;
 
 export interface AppleCatalogView {
@@ -62,7 +71,8 @@ function own<T>(table: Record<string, T> | undefined, name: string): T | undefin
 export function buildCatalogView(catalog: AppleSchemaCatalog, overlays: Record<string, TypeOverlay> = APPLE_OVERLAY): AppleCatalogView {
   const descriptors = new Map<string, MergeDescriptor>();
   const keys = new Map<string, Map<string, SchemaKey>>();
-  const entryOf = (type: string): SchemaEntry | undefined => (type === RAW_PROFILE_TYPE ? RAW_ENTRY : own(catalog.entries, type));
+  const entryOf = (type: string): SchemaEntry | undefined =>
+    (type === RAW_PROFILE_TYPE ? RAW_ENTRY : type === CREDENTIAL_ITEM_TYPE ? CREDENTIAL_ENTRY : own(catalog.entries, type));
   const overlayOf = (type: string): TypeOverlay => own(overlays, type) ?? {};
   return {
     release: catalog.release,
@@ -78,6 +88,7 @@ export function buildCatalogView(catalog: AppleSchemaCatalog, overlays: Record<s
       return d;
     },
     enabled(type) {
+      if (type === CREDENTIAL_ITEM_TYPE) return true;
       if (type === RAW_PROFILE_TYPE || !own(catalog.entries, type) || overlayOf(type).disabled) return false;
       return OFFERED_TYPES.has(type) || type.startsWith(SETTING_TYPE_PREFIX);
     },

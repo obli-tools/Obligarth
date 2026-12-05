@@ -21,9 +21,11 @@ import (
 	"github.com/micromdm/nanomdm/cryptoutil"
 	"github.com/micromdm/plist"
 
+	"github.com/MeeJay/Obligarth/apple-edge/internal/acme"
 	"github.com/MeeJay/Obligarth/apple-edge/internal/config"
 	"github.com/MeeJay/Obligarth/apple-edge/internal/ids"
 	"github.com/MeeJay/Obligarth/apple-edge/internal/obs"
+	"github.com/MeeJay/Obligarth/apple-edge/internal/pki"
 	"github.com/MeeJay/Obligarth/apple-edge/internal/plistlimit"
 	"github.com/MeeJay/Obligarth/apple-edge/internal/ratelimit"
 	"github.com/MeeJay/Obligarth/apple-edge/internal/reqctx"
@@ -37,6 +39,11 @@ const (
 	SCEPRate, SCEPBurst           = 20, 100
 	FailWindow, FailBlock         = time.Minute, 5 * time.Minute
 	largeBody               int64 = 1 << 20
+	// PKISCEPBody bounds the body of a SCEP request to a credential CA.
+	PKISCEPBody int64 = 256 << 10
+	// ACME (lot P0-3, T8): per tenant, and per source address.
+	ACMERate, ACMEBurst             = 20, 100
+	ACMESourceRate, ACMESourceBurst = 5, 40
 )
 
 // Bounds of a property list sent by a device, examined once its identity
@@ -99,8 +106,12 @@ type Surface struct {
 	checkin  http.Handler
 	inflight chan struct{}
 	large    *largeBudget
+	pki      *pki.Service
+	acme     *acme.Server
 
 	tenantLim *ratelimit.Limiter
+	acmeLim   *ratelimit.Limiter
+	acmeSrc   *ratelimit.Limiter
 	deviceLim *ratelimit.Limiter
 	scepLim   *ratelimit.Limiter
 	failLim   *ratelimit.FailLimiter
@@ -115,6 +126,8 @@ func NewSurface(cfg *config.Config, reg *tenant.Registry, g *Guard, v *Verifier,
 		tenantLim: ratelimit.New(TenantRate, TenantBurst, 100000),
 		deviceLim: ratelimit.New(DeviceRate, DeviceBurst, 1000000),
 		scepLim:   ratelimit.New(SCEPRate, SCEPBurst, 100000),
+		acmeLim:   ratelimit.New(ACMERate, ACMEBurst, 100000),
+		acmeSrc:   ratelimit.New(ACMESourceRate, ACMESourceBurst, 100000),
 		failLim:   ratelimit.NewFailLimiter(cfg.FailLimitPerIP, FailWindow, FailBlock, 100000),
 	}
 	s.nanoLog = logger.With("component", "nanomdm")
@@ -133,11 +146,21 @@ func NewSurface(cfg *config.Config, reg *tenant.Registry, g *Guard, v *Verifier,
 	return s
 }
 
+// SetPKI enables the operations pki/<ref>/scep and pki/<ref>/crl of the
+// credential CAs (lot P0-3); without it they answer 404.
+func (s *Surface) SetPKI(p *pki.Service) { s.pki = p }
+
+// SetACME enables the operations acme/<ref>/… of the credential CAs (lot
+// P0-3, T8); without it they answer 404.
+func (s *Surface) SetACME(a *acme.Server) { s.acme = a }
+
 // SweepLimiters drops idle limiter entries (call periodically).
 func (s *Surface) SweepLimiters() {
 	s.tenantLim.Sweep()
 	s.deviceLim.Sweep()
 	s.scepLim.Sweep()
+	s.acmeLim.Sweep()
+	s.acmeSrc.Sweep()
 	s.failLim.Sweep()
 }
 
@@ -277,6 +300,20 @@ func (s *Surface) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "")
 		return
 	}
+	pkiRef, pkiOp := splitPKI(op)
+	if pkiOp == "crl" {
+		// The CRL is public and stays served after the retirement of the
+		// tenant or of the CA (final CRL, decision P03-D13): it is read in
+		// the database, outside the registry snapshot.
+		route = "pki_crl"
+		if blocked {
+			refuseBlocked()
+			return
+		}
+		s.serveCRL(w, r, key, pkiRef, source)
+		return
+	}
+	acmeOp, isACME := acme.SplitOp(op)
 	t := s.reg.Get(key)
 	if t == nil {
 		route = "unknown"
@@ -289,10 +326,14 @@ func (s *Surface) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tenantLabel = t.Key
-	switch op {
-	case "mdm", "checkin", "scep":
+	switch {
+	case op == "mdm", op == "checkin", op == "scep":
 		route = op
-	default: // including the reserved acme/ and ddm/ prefixes
+	case pkiOp == "scep" && s.pki != nil:
+		route = "pki_scep"
+	case isACME && s.acme != nil:
+		route = "acme"
+	default: // including the reserved ddm/ prefix and unknown acme/ paths
 		if blocked {
 			refuseBlocked()
 			return
@@ -306,7 +347,7 @@ func (s *Surface) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		// to the per-device rate for that presumed identity, in a bucket of
 		// its own so that it never drains the device's.
 		sha := ""
-		if op != "scep" {
+		if op != "scep" && pkiOp == "" && !isACME {
 			sha = s.verifier.Presumed(r.Context(), t, r.Header.Get("Mdm-Signature"))
 		}
 		if sha == "" || !s.deviceLim.Allow("blocked:"+sha) {
@@ -329,9 +370,13 @@ func (s *Surface) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	}
 	st.tenant = t
 	ctx := context.WithValue(reqctx.WithRequestID(r.Context(), st.requestID), ctxKeyState{}, st)
-	switch op {
-	case "scep":
+	switch {
+	case op == "scep":
 		s.serveSCEP(w, r.WithContext(ctx), t, source)
+	case pkiOp == "scep":
+		s.servePKISCEP(w, r.WithContext(ctx), t, pkiRef, source)
+	case isACME:
+		s.serveACME(w, r.WithContext(ctx), t, acmeOp, source)
 	default:
 		s.serveMDM(w, r.WithContext(ctx), op, source, st)
 	}
@@ -509,7 +554,110 @@ func readInto(buf []byte, r io.Reader) ([]byte, error) {
 	return buf, nil
 }
 
+// splitPKI parses the operations "pki/<ref>/scep" and "pki/<ref>/crl" of
+// the credential CAs; it returns empty strings for anything else.
+func splitPKI(op string) (ref, kind string) {
+	rest, ok := strings.CutPrefix(op, "pki/")
+	if !ok {
+		return "", ""
+	}
+	ref, kind, ok = strings.Cut(rest, "/")
+	if !ok || len(ref) != 36 || !ids.ValidUUID(ref) || strings.ToLower(ref) != ref || (kind != "scep" && kind != "crl") {
+		return "", ""
+	}
+	return ref, kind
+}
+
+// serveCRL serves the CRL of a credential CA (GET or HEAD, DER, cached one
+// hour by the clients).
+func (s *Surface) serveCRL(w *statusWriter, r *http.Request, key, ref, source string) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		fail(w, http.StatusMethodNotAllowed, "")
+		return
+	}
+	if s.pki == nil {
+		fail(w, http.StatusNotFound, "")
+		return
+	}
+	if !s.scepLim.Allow("crl:" + key) {
+		s.metrics.RateLimited.Inc("crl")
+		fail(w, http.StatusServiceUnavailable, retryOverload)
+		return
+	}
+	caID := r.URL.Query().Get("ca")
+	if caID != "" && (!ids.ValidUUID(caID) || strings.ToLower(caID) != caID) {
+		fail(w, http.StatusNotFound, "")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.TimeoutSCEP)
+	defer cancel()
+	der, _, err := s.pki.CRL(ctx, key, ref, caID)
+	if err != nil {
+		if !errors.Is(err, context.DeadlineExceeded) {
+			s.failLim.Fail(source)
+		}
+		fail(w, http.StatusNotFound, "")
+		return
+	}
+	w.Header().Set("Content-Type", "application/pkix-crl")
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+	w.Header().Set("Content-Length", strconv.Itoa(len(der)))
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodGet {
+		_, _ = w.Write(der)
+	}
+}
+
+// servePKISCEP serves SCEP for the active credential CA of a connector,
+// with the shared SCEP limiter and a body bounded to PKISCEPBody.
+func (s *Surface) servePKISCEP(w *statusWriter, r *http.Request, t *tenant.Tenant, ref, source string) {
+	h, err := s.pki.Handler(r.Context(), t.Key, ref)
+	if err != nil {
+		if !errors.Is(err, pki.ErrNoCA) {
+			s.logger.Error("msg", "credential CA load", "tenant", t.Key, "err", err)
+			fail(w, http.StatusServiceUnavailable, retryOverload)
+			return
+		}
+		fail(w, http.StatusNotFound, "")
+		return
+	}
+	s.serveSCEPWith(w, r, t, source, h, min(s.cfg.BodySCEP, PKISCEPBody))
+}
+
+// serveACME serves the ACME server of a credential CA (lot P0-3, T8): the
+// tenant and the source limited, the body bounded to acme.MaxBody, the
+// request bounded in time like SCEP.
+func (s *Surface) serveACME(w *statusWriter, r *http.Request, t *tenant.Tenant, o acme.Op, source string) {
+	if !s.acmeLim.Allow(t.Key) || !s.acmeSrc.Allow(source) {
+		s.metrics.RateLimited.Inc("acme")
+		fail(w, http.StatusServiceUnavailable, retryOverload)
+		return
+	}
+	if r.ContentLength > acme.MaxBody {
+		fail(w, http.StatusRequestEntityTooLarge, "")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), s.cfg.TimeoutSCEP)
+	defer cancel()
+	r = r.WithContext(ctx)
+	r.Body = http.MaxBytesReader(w, r.Body, acme.MaxBody)
+	s.acme.Serve(w, r, t.Key, o)
+}
+
 func (s *Surface) serveSCEP(w *statusWriter, r *http.Request, t *tenant.Tenant, source string) {
+	s.serveSCEPWith(w, r, t, source, nil, 0)
+}
+
+// serveSCEPWith serves SCEP with handler h (nil: the identity SCEP of the
+// tenant) and a body bounded to bodyLimit (0: EDGE_BODY_SCEP).
+
+func (s *Surface) serveSCEPWith(w *statusWriter, r *http.Request, t *tenant.Tenant, source string, h http.Handler, bodyLimit int64) {
+	scepLimit := func() int64 {
+		if bodyLimit > 0 {
+			return bodyLimit
+		}
+		return s.cfg.BodySCEP
+	}
 	op := r.URL.Query().Get("operation")
 	// The metric label never carries the caller's value: only the known
 	// operations, anything else is "other" (an unbounded label would let an
@@ -543,7 +691,7 @@ func (s *Surface) serveSCEP(w *statusWriter, r *http.Request, t *tenant.Tenant, 
 		// SCEP is anonymous: a body above 1 MiB (EDGE_BODY_SCEP raised) is
 		// reserved for its source address, within the anonymous share.
 		claim := func() (string, bool) { return "src:" + source, true }
-		body, _, holder, code := s.readBody(r, s.cfg.BodySCEP, t.Key, claim)
+		body, _, holder, code := s.readBody(r, scepLimit(), t.Key, claim)
 		if code != 0 {
 			fail(w, code, retryIfOverload(code))
 			return
@@ -553,7 +701,7 @@ func (s *Surface) serveSCEP(w *statusWriter, r *http.Request, t *tenant.Tenant, 
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		r.ContentLength = int64(len(body))
-	} else if len(r.URL.RawQuery) > int(s.cfg.BodySCEP) {
+	} else if len(r.URL.RawQuery) > int(scepLimit()) {
 		fail(w, http.StatusRequestEntityTooLarge, "")
 		return
 	}
@@ -561,7 +709,10 @@ func (s *Surface) serveSCEP(w *statusWriter, r *http.Request, t *tenant.Tenant, 
 	defer cancel()
 	r2 := r.Clone(ctx)
 	r2.URL.Path, r2.URL.RawPath = "/scep", ""
-	t.SCEP.ServeHTTP(&uniformErrors{ResponseWriter: w}, r2)
+	if h == nil {
+		h = t.SCEP
+	}
+	h.ServeHTTP(&uniformErrors{ResponseWriter: w}, r2)
 }
 
 // scepOpLabel returns the metric label of a SCEP operation: the operations

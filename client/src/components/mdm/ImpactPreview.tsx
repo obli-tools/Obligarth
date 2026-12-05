@@ -100,6 +100,9 @@ export function ImpactPreview({ impact, compact = false }: { impact: PolicyImpac
         {impact.artifacts.kioskLockChanges > 0 && (
           <Counter label={t('mdm.impact.kioskLockChanges') || 'Kiosk lock changes'} value={impact.artifacts.kioskLockChanges} tone="danger" />
         )}
+        {(impact.certificatesReissued ?? 0) > 0 && (
+          <Counter label={t('mdm.impact.certificatesReissued') || 'Certificates issued again'} value={impact.certificatesReissued ?? 0} tone="warn" />
+        )}
       </div>
 
       {/* Lot P0-2, tranche T7 (D-P02-9): a badge, never a level of publication of its own nor a second approver. */}

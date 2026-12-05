@@ -147,6 +147,9 @@ export const FORM_OVERLAY: Record<string, FormTypeOverlay> = {
   'com.apple.notificationsettings': { group: 'notifications', ui: {
     'NotificationSettings.NotificationSettingsItem.BundleIdentifier': { widget: 'appPicker', order: 0 },
   } },
+  // Lot P0-3, tranche T9: the identity declaration; its credential (a credential.identity item of the policy, payloadRef)
+  // is delivered as a DDM asset.
+  'com.apple.configuration.security.identity': { group: 'certificates' },
   // The Web Clips: the URL names the instance (first, 128 characters at most), the icon a PNG of 64 KiB at most.
   'com.apple.webClip.managed': { group: 'web', ui: {
     URL: { widget: 'url' }, Icon: { widget: 'file', accept: 'image/png', maxBytes: 65536 },

@@ -7,7 +7,8 @@ import { registerTenantHandlers } from './handlers.tenant';
 // =============================================================================
 // The handlers of apple-edge's events (docs: integration-apple-edge §7.4),
 // registered with the outbox consumer of the durable queue (jobs/outbox/): the
-// 32 types of the catalogue, two of them with a handler per scope, 34 in all.
+// 33 types of the catalogue, two of them with a handler per scope, 35 in all (pki.certificate_issued: lot P0-3,
+// registered by apple/pki/index.ts).
 //   handlers.tenant.ts    tenant.* (lot B1)
 //   handlers.mdm.ts       mdm.*, scep.* (enrollment cycles, commands, presence)
 //   handlers.security.ts  security.*, device.*
@@ -30,6 +31,8 @@ export const APPLE_OUTBOX_CATALOGUE: ReadonlyArray<readonly ['tenant' | 'platfor
   ['tenant', 'apns.throttled'], ['tenant', 'apns.certificate_expiring'], ['tenant', 'apns.certificate_activated'],
   ['tenant', 'apns.certificate_expired'], ['tenant', 'ade.token_activated'], ['tenant', 'ade.devices'], ['tenant', 'ade.profile_assignment'],
   ['tenant', 'ade.sync_error'], ['tenant', 'ade.terms_not_signed'], ['tenant', 'ade.token_expiring'],
+  // lot P0-3: registered by the PKI module (apple/pki/index.ts, registerApplePki)
+  ['tenant', 'pki.certificate_issued'],
 ] as const);
 
 export function registerAppleOutboxHandlers(): void {

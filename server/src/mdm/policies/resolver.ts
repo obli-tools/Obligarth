@@ -2,9 +2,11 @@ import {
   AGENT_APPCONFIG_KEY_PREFIX, AGENT_CUSTOM_VARIABLE_PREFIX, AGENT_GRANT_KEY_PREFIX, AGENT_SCREEN_LOCK_KEY, LEGACY_AGENT_GRANT_MIN_VERSION_CODE, AGENT_WIPE_KEY, ANDROID_MODES, SITE_VARIABLE_PREFIX, APP_MANAGED_DECLARATION,
   LEGACY_AGENT_APPCONFIG_MIN_VERSION_CODE, LEGACY_AGENT_SCREENLOCK_MIN_VERSION_CODE, appArtifactKey, availability, versionNum,
   type AgentTemplateVariable, type AssignmentTargetScope, type EffectiveSetting, type JsonValue, type PolicyVariable, type SettingAvailability, type SettingConflictEntry,
-  type SettingKind, type SourceScope,
+  type SettingKind, type SourceScope, CREDENTIAL_ITEM_TYPE,
 } from '@obligarth/shared';
 import type { AppleCatalogView } from '../apple/catalog';
+import type { DeviceCredentialIssuance } from '../pki/context';
+import { appleCredentialDeliverer, type DeliveryTemplate } from '../pki/deliverers';
 import { apkAppContribution, appContribution, type AppVersionRef, type Contribution } from './contributions';
 import type { PayloadCompanion } from './payloadRefs';
 import { androidAppContribution } from '../../android/apps/appPolicy';
@@ -76,6 +78,9 @@ export interface ResolutionDevice {
   agentVersionCode?: number | null;
   /** The site of the device (lot P1-SITE): {{site.…}}, and the fallback of {{device.custom.<name>}}; absent: none. */
   site?: { code: string; name: string; city: string | null; values: Record<string, string> } | null;
+  /** The live credential issuances of the device (lot P0-3, T5: mdm/pki/context.ts), for the rendering of the profiles
+   *  that cite a template; absent: none. */
+  credentials?: DeviceCredentialIssuance[];
 }
 
 export interface ResolutionAssignment {
@@ -124,6 +129,39 @@ export interface ResolutionInput {
    *  tenant, app): an app assigned with install 'available' goes to a device only when it is here. Filled by the
    *  loader (loadDevices) for the resolution and for the impact preview alike; absent: no request. */
   selfService?: ReadonlySet<string>;
+  /** The live certificate templates whose delivery depends on the device (ACME: iOS and iPadOS 16+, P0-3 T8), by id
+   *  (lower case). Filled by loadPolicyState; absent: no template gates its items. */
+  credentialTemplates?: ReadonlyMap<string, DeliveryTemplate>;
+}
+
+/** The minimum OS shown with os_too_old for an ACME certificate (the detail of the reason). */
+export const ACME_MIN_OS_DETAIL = '16.0';
+
+/** The templates an Apple contribution cites: a standalone credential.identity item, or the companions it embeds. */
+function citedTemplates(c: Contribution): string[] {
+  const ids: string[] = [];
+  const add = (v: unknown) => {
+    const id = v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>).templateId : undefined;
+    if (typeof id === 'string') ids.push(id.toLowerCase());
+  };
+  if (c.type === CREDENTIAL_ITEM_TYPE) add(c.value);
+  for (const comp of c.companions ?? []) if (comp.type === CREDENTIAL_ITEM_TYPE) add(comp.values);
+  return ids;
+}
+
+/** Whether every template an Apple contribution cites can reach the device (P0-3 T8): an ACME certificate under
+ *  iOS/iPadOS 16 gives os_too_old, on another platform not_applicable. null: nothing gates it. */
+function credentialAvailability(input: ResolutionInput, d: ResolutionDevice, c: Contribution): SettingAvailability | null {
+  if (!input.credentialTemplates?.size || c.removed) return null;
+  for (const id of citedTemplates(c)) {
+    const t = input.credentialTemplates.get(id);
+    if (!t) continue;
+    const v = appleCredentialDeliverer.canDeliver({ platform: d.platform, osVersion: d.osVersion }, t);
+    if (v.ok) continue;
+    if (v.reason === 'os_too_old') return { status: 'not_applicable', reason: 'os_too_old', detail: ACME_MIN_OS_DETAIL };
+    return { status: 'not_applicable', reason: 'platform_unsupported' };
+  }
+  return null;
 }
 
 /** The key of a self-service request in ResolutionInput.selfService. */
@@ -289,6 +327,8 @@ function availabilityOf(input: ResolutionInput, d: ResolutionDevice, c: Contribu
     if (unresolved) return { status: 'not_applicable', reason: 'variable_unresolved', detail: unresolved };
     return { status: 'available' };
   }
+  const gated = credentialAvailability(input, d, c);
+  if (gated) return gated;
   const entry = input.catalog.entry(c.type);
   const key = c.key !== null ? input.catalog.key(c.type, c.key) ?? null : null;
   return availability(entry, key, facts(d), {

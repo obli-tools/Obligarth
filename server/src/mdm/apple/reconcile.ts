@@ -65,6 +65,24 @@ export const AWAITING_INVENTORY = 'awaiting_inventory';
 export const VERSION_WITHDRAWN = 'version_withdrawn';
 /** An internal app whose signed URL cannot be made (no public address of the device surface, no key of the tenant). */
 export const DOWNLOAD_URL_UNAVAILABLE = 'download_url_unavailable';
+/** A profile citing a credential template waits for its issuance to be prepared (lot P0-3, T5, mdm/pki/issuance.ts). */
+export const CREDENTIAL_PENDING = 'credential_pending';
+/** A profile whose certificate failed three times within 24 hours (lot P0-3, T5): in error until it changes. */
+export const CREDENTIAL_FAILED = 'credential_failed';
+/** What the issuances of the credential templates do around the delivery of a profile (lot P0-3, T5). */
+export interface CredentialDeliveryHooks {
+  /** Before an InstallProfile: 'go' when every template the version cites has a ready issuance; 'wait' when one is
+   *  being prepared (the caller puts the row back 'pending' with credential_pending); 'failed' when the certificate
+   *  failed too often (the row in error, credential_failed). */
+  beforeInstall(trx: Knex.Transaction, tenantId: number, deviceId: number, artifactKey: string, desiredHash: string): Promise<'go' | 'wait' | 'failed'>;
+  /** The InstallProfile was written: its ready issuances are being delivered. */
+  sent(trx: Knex.Transaction, tenantId: number, deviceId: number, artifactKey: string, desiredHash: string): Promise<void>;
+  /** The InstallProfile of the version ended (acknowledged or error); the row is locked and settled. */
+  final(trx: Knex.Transaction, tenantId: number, deviceId: number, artifactKey: string, desiredHash: string,
+    outcome: 'acknowledged' | 'error', errorCodes: string[]): Promise<void>;
+}
+let credentialHooks: CredentialDeliveryHooks | null = null;
+export function registerCredentialDeliveryHooks(h: CredentialDeliveryHooks | null): void { credentialHooks = h; }
 /** One ManagedApplicationList per device and per window after an installation of an app. */
 const APP_LIST_WINDOW_MS = 10 * 60_000;
 /** What the delivery of the apps does once an app left a device (its licence given back). */
@@ -75,6 +93,15 @@ export function registerAppRemovedHook(fn: AppRemovedHook): void { appRemovedHoo
  *  the delivery of the apps, P0-7 T4): its licence goes back as after a removal acknowledged. */
 export async function runAppRemovedHook(trx: Knex.Transaction, tenantId: number, deviceId: number, identifier: string): Promise<void> {
   if (appRemovedHook) await appRemovedHook(trx, tenantId, deviceId, identifier);
+}
+/** What the certificates of the credential templates do once a profile of the policies left a device (lot P0-3, T6):
+ *  its RemoveProfile acknowledged (or answered « not installed »), a ProfileList no longer showing it, or a removal
+ *  before anything was delivered. The row is settled 'removed' in the same transaction. */
+export type ProfileRemovedHook = (trx: Knex.Transaction, tenantId: number, deviceId: number, artifactKey: string) => Promise<void>;
+let profileRemovedHook: ProfileRemovedHook | null = null;
+export function registerProfileRemovedHook(fn: ProfileRemovedHook | null): void { profileRemovedHook = fn; }
+async function profileRemoved(trx: Knex.Transaction, tenantId: number, deviceId: number, channel: string, artifactKey: string): Promise<void> {
+  if (channel === 'profile' && profileRemovedHook) await profileRemovedHook(trx, tenantId, deviceId, artifactKey);
 }
 const OPEN_STATES = ['pending', 'queued', 'sent', 'notnow'];
 /** Attempts per desired version, then an intervention is needed (section 7.10). */
@@ -209,12 +236,15 @@ async function settle(trx: Knex.Transaction, row: ArtifactRow, cmd: LinkedComman
     if (cmd.state === 'acknowledged') {
       await set({ ...REMOVED });
       if (row.channel === 'app' && appRemovedHook) await appRemovedHook(trx, row.tenant_id, row.device_id, row.artifact_key.slice('app:'.length));
+      await profileRemoved(trx, row.tenant_id, row.device_id, row.channel, row.artifact_key);
       return { ...none, changed: true };
     }
     if (cmd.state === 'error') {
       const codes = errorCodes(cmd.errorChain);
-      if (codes.some((c) => PROFILE_ABSENT_CODES.has(c))) await set({ ...REMOVED });
-      else await set({ state: 'error', state_reasons: JSON.stringify(codes) });
+      if (codes.some((c) => PROFILE_ABSENT_CODES.has(c))) {
+        await set({ ...REMOVED });
+        await profileRemoved(trx, row.tenant_id, row.device_id, row.channel, row.artifact_key);
+      } else await set({ state: 'error', state_reasons: JSON.stringify(codes) });
       return { ...none, changed: true };
     }
     await set({ state: 'removing', state_reasons: JSON.stringify(why) });
@@ -319,6 +349,12 @@ export async function onPolicyTargetFinal(ctx: TargetFinalContext): Promise<void
   if (superseded && !(cmd.requestType === 'RemoveProfile' && row.desired_hash !== null)) return;
   const r = await settle(trx, row, cmd, new Date());
   if (!r.changed) return;
+  if (credentialHooks && cmd.requestType === 'InstallProfile' && (cmd.state === 'acknowledged' || cmd.state === 'error')) {
+    const of = artifactOfCommand(cmd.requestType, cmd.params);
+    if (of?.hash && of.hash === hashOf(row.desired_hash)) {
+      await credentialHooks.final(trx, tenantId, deviceId, row.artifact_key, of.hash, cmd.state, cmd.state === 'error' ? errorCodes(cmd.errorChain) : []);
+    }
+  }
   await rollupConfigState(trx, [deviceId]);
   await requestComplianceEvaluation(trx, tenantId, [deviceId]);
   if (r.retry) await requestArtifactReconcile(trx, tenantId, [deviceId]);
@@ -426,6 +462,11 @@ async function enqueue(x: Run, requestType: string, params: Record<string, unkno
 async function install(x: Run, row: ArtifactRow): Promise<void> {
   // An app waits for its licence (the gate of the delivery of the apps lifts the reason and asks for a run).
   if (row.channel === 'app' && reasonsOf(row).includes(LICENSE_PENDING)) return;
+  // A profile waits for the certificate of a template it cites: the resolution that follows the preparation lifts it.
+  if (row.channel === 'profile' && reasonsOf(row).includes(CREDENTIAL_PENDING)) {
+    x.out.waiting++;
+    return;
+  }
   const desired = hashOf(row.desired_hash) as string;
   // An internal app (P0-7 T6): its version withdrawn (or gone), nothing is sent and nothing uninstalled; the artifact
   // waits (version_withdrawn) for a version published again (versions.ts asks for a run then).
@@ -460,6 +501,22 @@ async function install(x: Run, row: ArtifactRow): Promise<void> {
   }
   if (row.state === 'error' && x.now.getTime() - new Date(row.state_at).getTime() < RETRY_AFTER_MS) return;
 
+  // Every installation of a profile citing a template carries a fresh single-use challenge (§4.4, consequence): an
+  // issuance already delivered or issued is not sent again, a new one is prepared first.
+  if (row.channel === 'profile' && credentialHooks) {
+    const gate = await credentialHooks.beforeInstall(x.trx, x.tenantId, x.deviceId, row.artifact_key, desired);
+    if (gate === 'failed') {
+      if (row.state !== 'error' || reasonsOf(row).join('|') !== CREDENTIAL_FAILED) {
+        await setRow(x, row, { state: 'error', state_reasons: JSON.stringify([CREDENTIAL_FAILED]) });
+      }
+      return;
+    }
+    if (gate === 'wait') {
+      await setRow(x, row, { state: 'pending', state_reasons: JSON.stringify([CREDENTIAL_PENDING]) });
+      x.out.waiting++;
+      return;
+    }
+  }
   let params: Record<string, unknown>;
   if (row.channel === 'profile') {
     params = { source: 'policy', profileRef: ref };
@@ -510,6 +567,7 @@ async function install(x: Run, row: ArtifactRow): Promise<void> {
   const r = await enqueue(x, row.channel === 'profile' ? 'InstallProfile' : row.channel === 'app' ? 'InstallApplication' : 'Settings', params, attempts.free);
   if ('commandId' in r) {
     await setRow(x, row, { state: 'delivering', state_reasons: '[]', last_command_id: r.commandId });
+    if (row.channel === 'profile' && credentialHooks) await credentialHooks.sent(x.trx, x.tenantId, x.deviceId, row.artifact_key, desired);
     x.out.installs++;
   } else if ('failed' in r) {
     // The version moved on meanwhile: the resolution that changed it asked for another run.
@@ -554,6 +612,7 @@ async function remove(x: Run, row: ArtifactRow, linked: LinkedCommand | null): P
     if (linked.state === 'pending' && row.delivered_hash === null) {
       await setRow(x, row, { ...REMOVED });
       if (app && appRemovedHook) await appRemovedHook(x.trx, x.tenantId, x.deviceId, row.artifact_key.slice('app:'.length));
+      await profileRemoved(x.trx, x.tenantId, x.deviceId, row.channel, row.artifact_key);
       return;
     }
   } else if (app && await handedToDeclaration(x, row)) {
@@ -561,6 +620,7 @@ async function remove(x: Run, row: ArtifactRow, linked: LinkedCommand | null): P
   } else if (!app && x.listed && !x.listed.keys.has(row.artifact_key) && x.listed.at > new Date(row.state_at).getTime()) {
     // A ProfileList later than the request of the removal no longer shows it (and no installation may still land).
     await setRow(x, row, { ...REMOVED });
+    await profileRemoved(x.trx, x.tenantId, x.deviceId, row.channel, row.artifact_key);
     return;
   }
   if (row.state === 'error' && x.now.getTime() - new Date(row.state_at).getTime() < RETRY_AFTER_MS) return;

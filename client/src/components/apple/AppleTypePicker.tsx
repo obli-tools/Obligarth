@@ -6,6 +6,8 @@ import {
   APPLE_FORM_GROUPS, shortType, type AppleFormGroup, type AppleFormPreset, type AppleFormTypeSummary, type JsonValue,
 } from '@obligarth/shared';
 import { mdmApi } from '@/api/mdm.api';
+import i18n from 'i18next';
+import { CREDENTIAL_ITEM_TYPE } from '@obligarth/shared';
 import { Modal } from '@/components/common/Modal';
 import { apiErrorMessage, trCode } from '@/utils/apiError';
 import { schemaTitle, useAppleSchemaI18n } from './appleSchemaI18n';
@@ -21,6 +23,8 @@ import { schemaTitle, useAppleSchemaI18n } from './appleSchemaI18n';
 
 /** The title of a type in the console's language (the schema's English otherwise). */
 export function typeTitle(x: Pick<AppleFormTypeSummary, 'type' | 'title'>): string {
+  // The certificate identity of P0-3 is not an Apple payload: its name is the console's.
+  if (x.type === CREDENTIAL_ITEM_TYPE) return i18n.t('pki.item.title', { defaultValue: '' }) || x.title || 'Certificate identity';
   return schemaTitle(x.type, '', x.title || shortType(x.type));
 }
 

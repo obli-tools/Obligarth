@@ -81,7 +81,8 @@
     "privacy": "Confidentialité",
     "accessKeys": "Clés d’accès",
     "benchStations": "Stations de banc",
-    "sites": "Sites"
+    "sites": "Sites",
+    "certificates": "Certificats"
   },
   "login": {
     "title": "Connectez-vous à votre compte",
@@ -2129,7 +2130,18 @@
       "os_update_device_excluded": "Appareil exclu d'une campagne de mise à jour d'OS",
       "os_update_campaign_paused": "Campagne de mise à jour d'OS mise en pause",
       "os_update_campaign_halted": "Campagne de mise à jour d'OS arrêtée (application retirée)",
-      "os_update_campaign_cancelled": "Campagne de mise à jour d'OS annulée"
+      "os_update_campaign_cancelled": "Campagne de mise à jour d'OS annulée",
+      "pki_connector_created": "Certificats : connecteur d’AC créé",
+      "pki_connector_updated": "Certificats : connecteur d’AC modifié",
+      "pki_connector_retired": "Certificats : connecteur d’AC retiré",
+      "pki_ca_rotated": "Certificats : AC interne renouvelée",
+      "pki_template_created": "Certificats : modèle de certificat créé",
+      "pki_template_updated": "Certificats : modèle de certificat modifié",
+      "pki_template_retired": "Certificats : modèle de certificat retiré",
+      "pki_certificate_issued": "Certificats : certificat d’appareil émis",
+      "pki_certificate_renewed": "Certificats : certificat d’appareil renouvelé",
+      "pki_certificate_revoked": "Certificats : certificat d’appareil révoqué",
+      "pki_revocation_manual_required": "Certificats : révocation à faire à la main auprès de l’AC externe"
     },
     "families": {
       "auth": "Authentification",
@@ -2190,7 +2202,8 @@
       "mcp_access_keys": "MCP · Clés d’accès personnelles pour agents IA",
       "mdm_bench_manage": "Enrôlement · Stations de banc et historique d'intégration",
       "mdm_bench_operate": "Enrôlement · Opération de banc (sans effet : plus de session de banc)",
-      "mdm_updates_manage": "MDM · Campagnes de mises à jour d’OS"
+      "mdm_updates_manage": "MDM · Campagnes de mises à jour d’OS",
+      "mdm_certificates_manage": "MDM · Autorités de certification et certificats dynamiques"
     }
   },
   "notificationCenter": {
@@ -2667,6 +2680,7 @@
         "remove_management": "Retirer la gestion",
         "device_lock": "Verrouiller l'appareil",
         "lost_mode_enable": "Activer le mode perdu",
+        "revoke_credentials": "Révoquer des certificats d'appareils",
         "reset_password": "Réinitialiser le mot de passe (Android)",
         "relinquish_ownership": "Rendre la propriété (Android)",
         "android_disable": "Désactiver ou réactiver l'appareil (Android)"
@@ -3205,6 +3219,10 @@
         "backup_restore_drill": {
           "title": "Exercice de reprise des sauvegardes à faire",
           "message": "{{label}} : à faire dans {{daysLeft}} jour(s) ({{notAfter}})."
+        },
+        "pki_ca": {
+          "title": "Autorité de certification bientôt expirée",
+          "message": "L’autorité de certification {{label}} expire dans {{daysLeft}} jour(s) ({{notAfter}}) : renouvelez-la avant que les certificats des appareils ne puissent plus être renouvelés."
         }
       },
       "tenant": {
@@ -3381,6 +3399,20 @@
         "ring_awaiting_approval": {
           "title": "Anneau d'une campagne de mise à jour d'OS en attente de démarrage",
           "message": "L'anneau {{position}} de la campagne de mise à jour d'OS {{name}} a atteint ses seuils mais n'a pas démarré seul : il compte maintenant {{devices}} appareil(s), {{planned}} dans le plan approuvé. Démarrez-le à la main."
+        }
+      },
+      "pki": {
+        "connector_unreachable": {
+          "title": "Autorité de certification injoignable",
+          "message": "L’autorité de certification {{label}} n’a pas répondu ({{code}}) : les certificats des appareils ne peuvent pas être préparés à partir d’elle."
+        },
+        "issuance_failures": {
+          "title": "Échecs de certificats des appareils",
+          "message": "{{count}} certificat(s) d’appareil de {{label}} ont échoué dans l’heure."
+        },
+        "external_revocation_pending": {
+          "title": "Certificats à révoquer auprès de l’AC externe",
+          "message": "{{count}} certificat(s) de {{label}} doivent être révoqués à la main auprès de l’autorité de certification : exportez la liste."
         }
       }
     },
@@ -3738,7 +3770,8 @@
           "vault_kek_rotation": "Rotation de la clé",
           "vault_old_shares": "Anciennes parts du séquestre",
           "vault_dek_destruction": "Destruction de clés de données",
-          "backup_restore_drill": "Exercice de reprise"
+          "backup_restore_drill": "Exercice de reprise",
+          "pki_ca": "Autorité de certification"
         },
         "level": {
           "ok": "OK",
@@ -4024,7 +4057,13 @@
       "render_secret_unavailable": "Un secret de la politique est indisponible",
       "version_withdrawn": "La version de cette app interne est retirée : rien n'est envoyé tant qu'aucune version n'est publiée",
       "download_url_unavailable": "L'adresse de téléchargement de l'app interne ne peut pas être construite (adresse publique du service des appareils manquante)",
-      "compile_app_version": "Cette app interne n'a aucune version à livrer"
+      "compile_app_version": "Cette app interne n'a aucune version à livrer",
+      "compile_credential_unavailable": "Le modèle de certificat cité est indisponible (retiré, ou son connecteur n'a pas d'adresse)",
+      "compile_credential_anchor": "Le modèle de certificat cité comme ancre de confiance n'a aucune ancre à donner",
+      "render_credential_pending": "Le certificat est en préparation pour cet appareil",
+      "render_credential_unavailable": "Le modèle de certificat de ce profil est indisponible",
+      "credential_pending": "En attente de la préparation du certificat de cet appareil",
+      "credential_failed": "Le certificat de cet appareil a échoué trois fois en 24 heures"
     },
     "channel": {
       "ddm": "Déclaration",
@@ -4083,6 +4122,19 @@
       "issuer": "Émetteur",
       "validUntil": "Valide jusqu'au",
       "mdmIdentity": "Identité de gestion",
+      "credentialTemplate": "Modèle {{label}}",
+      "issuanceState": {
+        "preparing": "En préparation",
+        "ready": "Prêt",
+        "delivering": "En cours de livraison",
+        "issued": "Émis",
+        "failed": "Échec",
+        "superseded": "Remplacé",
+        "revoking": "En cours de révocation",
+        "revoked": "Révoqué",
+        "revocation_manual": "À révoquer à la main",
+        "expired": "Expiré"
+      },
       "identity": "Identité",
       "apps": {
         "filterUser": "Utilisateur",
@@ -4215,6 +4267,7 @@
       "installs": "Installations",
       "removals": "Retraits",
       "kioskLockChanges": "Changements de verrou de kiosque",
+      "certificatesReissued": "Certificats réémis",
       "fleetSize": "Parc enrôlé",
       "approvalRequired": "Un second approbateur est exigé",
       "stepUpOnly": "Votre second facteur suffit",
@@ -4333,7 +4386,10 @@
       "package_not_confirmed": "Paquet non confirmé : confirmez-le avant de le rendre obligatoire",
       "payload_ref_unknown": "L'élément référencé n'est pas dans cette version de la politique (ou retire une instance)",
       "payload_ref_type": "L'élément référencé n'est pas d'un type accepté par cette clé",
-      "payload_ref_not_allowed": "Cette clé n'accepte pas de référence à un autre élément"
+      "payload_ref_not_allowed": "Cette clé n'accepte pas de référence à un autre élément",
+      "credential_unknown": "Le modèle de certificat n'existe pas ou est retiré",
+      "credential_not_allowed": "Cette clé n'accepte pas d'identité de certificat",
+      "credential_platform": "Le modèle de certificat ne sert pas les appareils Apple"
     },
     "rawProfile": {
       "binary_plist": "Un profil binaire n'est pas accepté : exportez-le en XML.",
@@ -8798,6 +8854,258 @@
       "pause": "Mettre en pause",
       "resume": "Reprendre",
       "startRing": "Démarrer l'anneau {{name}}"
+    }
+  },
+  "pki": {
+    "title": "Certificats",
+    "subtitle": "Les autorités de certification du tenant, les modèles des certificats d’appareil (Wi-Fi, VPN, messagerie) et les certificats délivrés aux appareils.",
+    "tabs": {
+      "authorities": "Autorités",
+      "templates": "Modèles",
+      "issued": "Certificats délivrés"
+    },
+    "item": {
+      "title": "Certificat d’identité"
+    },
+    "editor": {
+      "noTemplate": "Aucun modèle de certificat actif pour les appareils Apple dans ce tenant.",
+      "templateHint": "L’appareil demande son propre certificat selon le modèle ; les clés Wi-Fi, VPN, messagerie ou DNS font référence à cet élément.",
+      "manageTemplates": "Modèles de certificats",
+      "keyLineCredential": "certificat dynamique"
+    },
+    "states": {
+      "preparing": "En préparation",
+      "ready": "Prêt",
+      "delivering": "En cours de livraison",
+      "issued": "Délivré",
+      "failed": "Échec",
+      "superseded": "Remplacé",
+      "revoking": "En cours de révocation",
+      "revoked": "Révoqué",
+      "revocation_manual": "À révoquer à la main",
+      "expired": "Expiré"
+    },
+    "connectors": {
+      "states": {
+        "provisioning": "En création",
+        "active": "Active",
+        "error": "Erreur",
+        "disabled": "Désactivée",
+        "retired": "Retirée"
+      },
+      "kinds": {
+        "internal": "CA interne",
+        "scep_external": "Serveur SCEP externe",
+        "est": "Serveur EST"
+      },
+      "challengeModes": {
+        "none": "Sans défi",
+        "static": "Défi statique",
+        "ndes": "Microsoft NDES"
+      },
+      "challengeHints": {
+        "none": "Le serveur SCEP ne demande aucun défi.",
+        "static": "Un défi unique partagé par tous les appareils, scellé par Obligarth.",
+        "ndes": "Un défi à usage unique est obtenu de la page d’administration NDES pour chaque appareil."
+      },
+      "pendingApproval": "Envoyé à un second approbateur : l’action s’exécute une fois approuvée.",
+      "testOk": "L’autorité de certification répond.",
+      "testFailed": "Le test a échoué ({{code}}).",
+      "rotateTitle": "Renouveler la CA interne",
+      "rotateConfirm": "Une nouvelle CA remplace {{label}} : les serveurs RADIUS et les autres parties de confiance doivent l’approuver. Les certificats déjà délivrés restent valides jusqu’à leur renouvellement.",
+      "rotate": "Renouveler",
+      "rotated": "La CA a été renouvelée.",
+      "retireTitle": "Retirer l’autorité de certification",
+      "retireInternalConfirm": "Tous les certificats délivrés par {{label}} sont révoqués et sa clé est détruite.",
+      "retireConfirm": "{{label}} ne délivrera plus de certificats d’appareil.",
+      "retire": "Retirer",
+      "retired": "L’autorité de certification a été retirée.",
+      "add": "Ajouter une autorité",
+      "empty": "Aucune autorité de certification : créez la CA interne en un clic ou raccordez un serveur SCEP externe.",
+      "scepUrl": "URL SCEP",
+      "ndesUsername": "Compte NDES",
+      "expiry": "Échéance de la CA",
+      "daysLeft_one": "{{count}} jour",
+      "daysLeft_other": "{{count}} jours",
+      "templates": "Modèles",
+      "lastError": "Dernière erreur : {{code}}",
+      "test": "Tester",
+      "downloadCa": "CA",
+      "downloadCrl": "CRL",
+      "internalDefaultLabel": "CA interne",
+      "internalCreated": "La CA interne est prête.",
+      "wizardTitle": "Ajouter une autorité de certification",
+      "createInternal": "Créer la CA interne",
+      "createAndTest": "Créer et tester",
+      "kind": "Genre",
+      "internalHint": "Obligarth crée sa propre autorité de certification pour ce tenant (RSA 3072, scellée par le service des appareils). Sa CA et sa CRL se téléchargent ici pour les serveurs RADIUS.",
+      "label": "Nom",
+      "challengeMode": "Défi",
+      "ndesAdminUrl": "URL d’administration NDES",
+      "ndesPassword": "Mot de passe NDES",
+      "staticChallenge": "Défi statique",
+      "secretHint": "Scellé aussitôt et jamais réaffiché.",
+      "sha256": "Empreinte SHA-256",
+      "estUrl": "URL EST",
+      "estHint": "Le service des appareils sert d'autorité d'enregistrement de votre serveur EST (RFC 7030) : les appareils s'inscrivent en SCEP, chaque demande est vérifiée par rapport au modèle, puis relayée avec l'identité RA.",
+      "estAnchor": "Autorité de certification de votre PKI (PEM)",
+      "raIdentity": "Identité RA (PKCS#12)",
+      "raChoose": "Choisir le fichier PKCS#12",
+      "raPassword": "Mot de passe du PKCS#12",
+      "raHint": "Transmise une seule fois au service des appareils, qui scelle la clé. Ni le fichier ni son mot de passe ne sont conservés par Obligarth ni réaffichés.",
+      "raTooLarge": "Le fichier PKCS#12 dépasse 64 Kio."
+    },
+    "templates": {
+      "retireTitle": "Retirer le modèle",
+      "retireConfirm": "{{label}} ne sera plus proposé aux politiques.",
+      "retire": "Retirer",
+      "retired": "Le modèle a été retiré.",
+      "showRetired": "Retirés aussi",
+      "noConnector": "Créez d’abord une autorité de certification.",
+      "add": "Nouveau modèle",
+      "label": "Nom",
+      "protocol": "Protocole",
+      "connector": "Autorité",
+      "subject": "Sujet",
+      "validity": "Validité",
+      "policies": "Politiques",
+      "empty": "Aucun modèle de certificat.",
+      "platforms": {
+        "apple": "Apple",
+        "android": "Android"
+      },
+      "states": {
+        "retired": "Retiré"
+      },
+      "validityValue": "{{days}} j (renouvelé {{renew}} j avant)",
+      "created": "Le modèle a été créé.",
+      "saved": "Le modèle a été enregistré : les appareils qui l’utilisent reçoivent un nouveau certificat.",
+      "san": {
+        "rfc822Name": "E-mail (rfc822Name)",
+        "dNSName": "Nom DNS",
+        "uniformResourceIdentifier": "URI",
+        "ntPrincipalName": "Nom d’utilisateur principal (UPN)"
+      },
+      "newTitle": "Nouveau modèle de certificat",
+      "editTitle": "Modèle {{label}}",
+      "acmeLater": "ACME (clé liée au matériel, avec attestation) arrive avec une livraison ultérieure.",
+      "subjectHint": "Attributs séparés par des virgules (CN, O, OU, C…) ; une virgule dans une valeur s’écrit \\,.",
+      "variablesHint": "Le sujet et les noms alternatifs acceptent les variables de politique, rendues pour chaque appareil :",
+      "validityDays": "Validité (jours)",
+      "renewBeforeDays": "Renouvelé avant l’échéance (jours)",
+      "keySize": "Taille de la clé RSA",
+      "platformsTitle": "Plateformes",
+      "includeCaAnchor": "Livrer la CA comme ancre de confiance",
+      "keyExtractable": "Clé extractible de l’appareil",
+      "allowAllAppsAccess": "Toutes les apps peuvent utiliser la clé",
+      "extraAnchor": "Ancre de confiance supplémentaire (PEM, par exemple la CA du serveur RADIUS)",
+      "extraAnchorKept": "Une ancre supplémentaire est définie ; collez-en une nouvelle pour la remplacer.",
+      "protocols": {
+        "scep": "SCEP",
+        "acme": "ACME"
+      },
+      "keyType": "Type de clé",
+      "keyTypes": {
+        "ec": "EC (P-256, P-384)",
+        "rsa": "RSA"
+      },
+      "keySizeEc": "Taille de courbe (bits)",
+      "hardwareBound": "Clé liée au matériel de l’appareil (Secure Enclave)",
+      "attest": "Attestation de l’appareil par Apple (device-attest-01)",
+      "acmeHint": "ACME : une clé générée dans la Secure Enclave et attestée par Apple. iPhone et iPad sous iOS/iPadOS 16 ou plus ; les appareils plus anciens ne sont pas concernés (système trop ancien).",
+      "acmeInternalOnly": "ACME n’est servi que par la CA interne."
+    },
+    "issuances": {
+      "renewQueued": "Un nouveau certificat est en préparation pour cet appareil.",
+      "confirmedRevoked": "Enregistré comme révoqué.",
+      "template": "Modèle",
+      "all": "Tous",
+      "state": "État",
+      "deviceId": "N° d’appareil",
+      "revokeSelected": "Révoquer ({{count}})",
+      "exportManual": "Révocations manuelles (CSV)",
+      "device": "Appareil",
+      "subject": "Sujet",
+      "notAfter": "Échéance",
+      "created": "Demandé le",
+      "empty": "Aucun certificat délivré.",
+      "select": "Sélectionner",
+      "generation": "gén. {{n}}",
+      "renew": "Renouveler",
+      "revoke": "Révoquer",
+      "confirmRevoked": "Révoqué auprès de la CA",
+      "more": "Afficher plus",
+      "revokeTitle": "Révoquer des certificats d’appareil",
+      "reasonPrompt": "Pourquoi révoquer ce(s) {{count}} certificat(s) ?",
+      "reasons": {
+        "superseded": "Remplacé",
+        "cessationOfOperation": "Plus utilisé",
+        "keyCompromise": "Clé compromise"
+      },
+      "issuedByObligarth": "Délivré par Obligarth"
+    },
+    "errors": {
+      "credential_pending": "Le certificat de l’appareil est en préparation.",
+      "credential_failed": "L’appareil n’a pas pu obtenir son certificat après plusieurs tentatives.",
+      "credential_unknown": "Le modèle de certificat est inconnu ou retiré.",
+      "credential_not_allowed": "Cette clé n’accepte pas de certificat d’identité.",
+      "credential_platform": "Le modèle de certificat ne vise pas les appareils Apple.",
+      "platform_not_supported": "Pas encore pris en charge sur cette plateforme.",
+      "connector_in_use": "Des modèles actifs utilisent encore cette autorité de certification.",
+      "template_in_use": "Des politiques publiées utilisent encore ce modèle de certificat.",
+      "acme_not_available": "ACME n’est pas encore disponible.",
+      "est_not_available": "EST n’est pas encore disponible.",
+      "acme_requires_internal": "ACME nécessite la CA interne.",
+      "secret_lost": "Le secret scellé de cette autorité n’est plus lisible : saisissez-le à nouveau.",
+      "pkiTemplateInvalid": "Le modèle de certificat n’est pas valide.",
+      "pkiConnectorUnavailable": "L’autorité de certification n’est pas utilisable.",
+      "pkiConnectorRetired": "Cette autorité de certification est retirée.",
+      "pkiConnectorNotReady": "L’autorité de certification n’est pas prête.",
+      "pkiTemplateRetired": "Ce modèle de certificat est retiré.",
+      "pkiEdgeUnavailable": "Le service des appareils ne répond pas.",
+      "pkiEdgeRefused": "Le service des appareils a refusé la demande.",
+      "pkiUrlRefused": "Cette adresse est refusée (réseau privé ou pas en HTTPS).",
+      "pkiCaNotAvailable": "Le certificat de la CA n’est pas disponible.",
+      "pkiCrlNotAvailable": "La CRL n’est pas disponible.",
+      "pkiInvalidRequest": "La demande n’est pas valide.",
+      "issuanceNotRenewable": "Ce certificat ne peut pas être renouvelé maintenant.",
+      "issuanceNotManual": "Ce certificat n’attend pas de révocation manuelle.",
+      "issuanceNotFound": "Cette émission de certificat n’existe plus.",
+      "issuanceNotIssued": "Ce certificat n’a pas encore été délivré.",
+      "ndes_unauthorized": "NDES a refusé le compte (401).",
+      "ndes_forbidden": "Le compte NDES ne peut pas demander de défi (403).",
+      "ndes_unreachable": "Le serveur NDES est injoignable.",
+      "ndes_timeout": "Le serveur NDES n’a pas répondu à temps.",
+      "ndes_tls": "Le certificat TLS du serveur NDES n’est pas reconnu.",
+      "ndes_no_challenge": "La page NDES ne contient aucun défi.",
+      "ndes_cache_full": "Le cache des défis de NDES est plein.",
+      "ndes_redirect": "NDES a redirigé vers un autre serveur.",
+      "ndes_insecure": "L’adresse NDES doit être en HTTPS.",
+      "ndes_http_error": "NDES a répondu par une erreur.",
+      "ndes_too_large": "La réponse de NDES est trop volumineuse.",
+      "ndes_url_refused": "L’adresse NDES est refusée.",
+      "scep_unreachable": "Le serveur SCEP est injoignable.",
+      "scep_url_refused": "L’adresse SCEP est refusée.",
+      "url_invalid": "L’adresse n’est pas valide.",
+      "unknown_variable": "variable inconnue",
+      "required": "obligatoire",
+      "invalid_value": "valeur invalide",
+      "out_of_range": "hors limites",
+      "renew_window": "le renouvellement doit précéder la fin de validité",
+      "device_absent": "L’appareil ne s’est pas manifesté depuis 7 jours.",
+      "unknown_to_ca": "Inconnu de la CA.",
+      "nothing_to_revoke": "Rien à révoquer sur cet appareil.",
+      "ra_identity_required": "L'identité RA de ce serveur EST manque : téléversez de nouveau son PKCS#12.",
+      "ra_identity_invalid": "Le PKCS#12 ne peut pas être lu avec ce mot de passe, ou son certificat ne correspond pas à sa clé.",
+      "ra_identity_key": "La clé RA doit être RSA de 2048 bits au moins.",
+      "ra_identity_expired": "Le certificat RA n'est pas valide actuellement.",
+      "est_unreachable": "Le serveur EST est injoignable.",
+      "est_timeout": "Le serveur EST n'a pas répondu à temps.",
+      "est_tls": "Le certificat du serveur EST n'est pas reconnu.",
+      "est_http_error": "Le serveur EST a répondu par une erreur.",
+      "est_url_refused": "Cette adresse EST est refusée (réseau privé non autorisé sur cette instance).",
+      "ca_kind_mismatch": "Cette autorité existe déjà avec un autre type.",
+      "est_no_rotation": "Un serveur EST n'a pas d'autorité locale à renouveler."
     }
   }
 }

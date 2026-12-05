@@ -22,6 +22,8 @@ import { DDM_REQUEST_TYPE, ingestDeclarativeManagement, onSyncTargetFinal } from
 export { registerDeclarationProvider, requestDdmRecompute } from './engine';
 export type { DeclarationProvider, DeclarationSpec, DdmClientCapabilities, DdmDeviceContext, DeclarationFamily, JsonValue } from './engine';
 export { registerDdmSyncSender } from './sync';
+export { registerAssetPayloadExpander } from './relay';
+export type { AssetPayloadExpander } from './relay';
 export type { DdmSyncCommand, DdmSyncSender, DdmSyncSendOutcome } from './sync';
 export { registerStatusHook } from './status';
 export type { StatusHook } from './status';

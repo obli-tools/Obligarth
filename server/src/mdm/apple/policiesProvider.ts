@@ -52,8 +52,10 @@ export async function desiredDdmArtifacts(trx: Knex | Knex.Transaction, tenantId
     .where({ 'x.tenant_id': tenantId, 'x.device_id': deviceId, 'x.channel': 'ddm' }).whereNotNull('x.desired_hash')
     .orderBy('x.artifact_key')
     .select('x.artifact_key', 'x.state', 'x.state_reasons', 'm.channel', 'm.artifact_type', 'm.identifier', 'm.body', 'm.has_variables', 'm.encrypt') as DesiredRow[];
-  // An app's declaration waits for its licence (section 8.3): never served before.
-  return rows.filter((r) => r.channel === 'ddm' && !isCompileError(r) && r.state !== 'not_applicable' && !reasonsOf(r).includes('license_pending'));
+  // An app's declaration waits for its licence (section 8.3), a declaration citing a credential for its issuance (lot
+  // P0-3, T9: its asset is served by the provider pki once ready): never served before.
+  return rows.filter((r) => r.channel === 'ddm' && !isCompileError(r) && r.state !== 'not_applicable'
+    && !reasonsOf(r).some((x) => x === 'license_pending' || x === 'credential_pending' || x === 'credential_failed'));
 }
 
 export const policiesDeclarationProvider: DeclarationProvider = {

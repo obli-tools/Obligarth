@@ -21,6 +21,7 @@ import (
 	"github.com/MeeJay/Obligarth/apple-edge/internal/config"
 	"github.com/MeeJay/Obligarth/apple-edge/internal/obs"
 	"github.com/MeeJay/Obligarth/apple-edge/internal/outbox"
+	"github.com/MeeJay/Obligarth/apple-edge/internal/pki"
 	"github.com/MeeJay/Obligarth/apple-edge/internal/queue"
 	"github.com/MeeJay/Obligarth/apple-edge/internal/reqctx"
 	"github.com/MeeJay/Obligarth/apple-edge/internal/store"
@@ -54,6 +55,7 @@ type Server struct {
 	Verifier Evicter
 	Push     Pusher
 	ADE      *ade.Service
+	PKI      *pki.Service
 	Logger   *obs.Logger
 	Metrics  *obs.Metrics
 	Health   *Health
@@ -133,6 +135,12 @@ func (s *Server) Handler() http.Handler {
 	route("DELETE "+t+"/enrollments/{id}", s.purge)
 	route("POST "+t+"/certificates/{sha256}/revoke", s.revoke)
 	route("POST "+t+"/device-secrets/{ref}/reveal", s.reveal)
+	route("POST "+t+"/credential-cas", s.createCredentialCA)
+	route("POST "+t+"/credential-cas/{ref}/rotate", s.rotateCredentialCA)
+	route("PUT "+t+"/credential-cas/{ref}/ra-identity", s.putRAIdentity)
+	route("DELETE "+t+"/credential-cas/{ref}", s.retireCredentialCA)
+	route("POST "+t+"/credential-cas/{ref}/challenges", s.createCredentialChallenge)
+	route("GET "+t+"/credential-cas/{ref}/crl", s.credentialCRL)
 
 	route("POST "+t+"/push/csr", s.pushCSR)
 	route("POST "+t+"/push-requests", s.pushRequests)
@@ -371,6 +379,9 @@ func (s *Server) refreshGauges(ctx context.Context) {
 		s.Metrics.OutboxOldest.Set(lag.OldestSeconds)
 	}
 	st := s.DB.Stats()
+	if s.PKI != nil {
+		s.PKI.SampleCRLAge(cctx)
+	}
 	s.Metrics.DBPoolInUse.Set(float64(st.InUse), "main")
 	s.Metrics.DBPoolWait.Set(st.WaitDuration.Seconds(), "main")
 }

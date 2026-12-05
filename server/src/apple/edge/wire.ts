@@ -232,3 +232,50 @@ export interface EdgeTransferRequest {
   approval_ref: string;
   expires_at?: string;
 }
+
+// ── Credential CAs (lot P0-3, apple-edge internal/api/pki.go): one CA per internal connector, named by its ca_ref ──
+/** POST …/credential-cas (201 created, 200 already there: idempotent on ca_ref). */
+export const EdgeCredentialCaW = z.object({
+  id: z.string(),
+  cert_pem: z.string().regex(/^-----BEGIN CERTIFICATE-----/),
+  sha256: z.string().regex(/^[0-9a-fA-F]{64}$/),
+  not_after: z.string(),
+  ca_ref: z.string().optional(),
+  status: z.string().optional(),
+}).passthrough();
+export type EdgeCredentialCa = z.infer<typeof EdgeCredentialCaW>;
+/** PUT …/credential-cas/{ref}/ra-identity (EST, T10): the RA certificate imported, never its key. */
+export const EdgeRaIdentityW = z.object({
+  ca_ref: z.string(),
+  ra_sha256: z.string().regex(/^[0-9a-fA-F]{64}$/),
+  ra_subject: z.string(),
+  ra_not_after: z.string(),
+}).passthrough();
+export type EdgeRaIdentity = z.infer<typeof EdgeRaIdentityW>;
+/** POST …/credential-cas/{ref}/rotate: the new CA, the previous ones kept to sign their CRL (verify_only). */
+export const EdgeCredentialRotationW = z.object({ ca: EdgeCredentialCaW, verify_only: list(EdgeCredentialCaW) }).passthrough();
+export type EdgeCredentialRotation = z.infer<typeof EdgeCredentialRotationW>;
+/** DELETE …/credential-cas/{ref}: every certificate revoked, a final CRL published, the key destroyed. */
+export const EdgeCredentialRetiredW = z.object({ ca_ref: z.string(), retired: z.boolean(), revoked_certificates: z.number().int() }).passthrough();
+export type EdgeCredentialRetired = z.infer<typeof EdgeCredentialRetiredW>;
+/** POST …/credential-cas/{ref}/challenges: the content apple-edge imposes on the certificate (never from the CSR). */
+export interface EdgeCredentialChallengeRequest {
+  issuance_ref: string;
+  enrollment_id: string;
+  /** RDNs of [attribute, value] pairs, in order. */
+  subject: Array<Array<[string, string]>>;
+  san?: Record<string, string>;
+  eku?: string[];
+  key_usage?: number;
+  validity_days: number;
+  /** Minimum RSA key size of the CSR (2048 by default). */
+  key_size?: number;
+  /** 60 to 604 800 (72 h by default). */
+  ttl_seconds?: number;
+  /** 'acme' (P0-3 T8): a single-use ClientIdentifier of /t/<key>/acme/<ref>/; 'scep' by default. */
+  kind?: 'scep' | 'acme';
+}
+/** The RFC 5280 reasons apple-edge keeps in the CRL (free text: unspecified). */
+export const EDGE_REVOKE_REASONS = ['superseded', 'cessationOfOperation', 'keyCompromise', 'released', 'purged', 'retired'] as const;
+export type EdgeRevokeReason = typeof EDGE_REVOKE_REASONS[number] | string;
+export type EdgeRevoke = z.infer<typeof EdgeRevokeW>;

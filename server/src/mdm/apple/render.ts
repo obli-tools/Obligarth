@@ -36,6 +36,16 @@ export { RAW_SECRET_PURPOSE };
 // PayloadUUID derivedUuid(hash, 'ref:' + ref); each marker {"$payloadRef"} of
 // the profile becomes that UUID (an array of markers, an array of UUIDs). The
 // first payload keeps derivedUuid(hash, 0), as before the references.
+// A credential payload (lot P0-3, T4: { PayloadType: scep|acme, ref,
+// credential: { template, snapshot } }, synthesised by the compilation, never
+// typed in nor imported: FORBIDDEN_PAYLOAD_TYPES still refuses a scep or acme
+// payload with values) is rendered from its snapshot, its Challenge (SCEP) or
+// ClientIdentifier (ACME) read from credentialSecrets (by template; absent:
+// credential_pending; '' : the connector asks for none). The issuance the
+// delivery prepared for it (credentials, T5) is written in the rendered body
+// (credential.issuance), never its secret. An array of an anchor key whose
+// marker names a credential becomes the UUIDs of its anchors' root payloads
+// (anchorOf).
 // Pure (the secrets are passed in): the unit tests load it.
 // =============================================================================
 
@@ -58,9 +68,24 @@ const MAX_DEPTH = 64;
 
 const isObject = (v: unknown): v is Record<string, JsonValue> => !!v && typeof v === 'object' && !Array.isArray(v);
 
+/** The payload types a credential payload may have (compile.ts). */
+const CREDENTIAL_PAYLOAD_TYPES: ReadonlySet<string> = new Set(['com.apple.security.scep', 'com.apple.security.acme']);
+
+/** The live issuance of each template for the device (T5: the most recent for the artifact's key and hash). */
+export type CredentialIssuances = Readonly<Record<string, { issuanceId: string; state: string }>>;
+
+/** The secret of each template's issuance (the Challenge or the ClientIdentifier; '' when the connector asks for
+ *  none), read by the caller at the delivery only. */
+export type CredentialSecrets = ReadonlyMap<string, string>;
+
+/** Is a payload of a profile body a credential payload (synthesised: credential, no values)? */
+const isCredentialPayload = (p: JsonValue): p is Record<string, JsonValue> =>
+  isObject(p) && p.credential !== undefined && p.values === undefined;
+
 /** The body of an artifact with the variables of its values replaced (the envelope of a profile is never a
- *  template: a tenant's name or a display name is written as it is). Secret references stay. */
-export function renderBody(a: StoredArtifact, vars: VariableValues): Record<string, JsonValue> {
+ *  template: a tenant's name or a display name is written as it is). Secret references stay. A credential payload
+ *  has its snapshot rendered, and the issuance of its template when the delivery has one. */
+export function renderBody(a: StoredArtifact, vars: VariableValues, credentials?: CredentialIssuances): Record<string, JsonValue> {
   if (a.channel === 'ddm') return { ...a.body, Payload: renderVariables(a.body.Payload ?? {}, vars) };
   if (a.channel === 'setting') return { ...a.body, values: renderVariables(a.body.values ?? {}, vars) };
   if (a.channel === 'app') return a.body.Configuration !== undefined ? { ...a.body, Configuration: renderVariables(a.body.Configuration, vars) } : a.body;
@@ -68,7 +93,22 @@ export function renderBody(a: StoredArtifact, vars: VariableValues): Record<stri
     const content = Array.isArray(a.body.PayloadContent) ? a.body.PayloadContent : [];
     return {
       ...a.body,
-      PayloadContent: content.map((p) => (isObject(p) ? { ...p, values: renderVariables(p.values ?? {}, vars) } : p)),
+      PayloadContent: content.map((p) => {
+        if (!isObject(p)) return p;
+        if (isCredentialPayload(p) && isObject(p.credential)) {
+          const cred = p.credential;
+          const template = typeof cred.template === 'string' ? cred.template : '';
+          const issuance = template && credentials && Object.prototype.hasOwnProperty.call(credentials, template) ? credentials[template] : undefined;
+          return {
+            ...p,
+            credential: {
+              ...cred, ...(cred.snapshot !== undefined && cred.snapshot !== null ? { snapshot: renderVariables(cred.snapshot, vars) } : {}),
+              ...(issuance ? { issuance: issuance.issuanceId } : {}),
+            },
+          };
+        }
+        return { ...p, values: renderVariables(p.values ?? {}, vars) };
+      }),
     };
   }
   return a.body;
@@ -131,10 +171,10 @@ export function declarationPayload(a: StoredArtifact, vars: VariableValues): Rec
  * The rendered hash of an artifact for the values of a device's variables: the ServerToken of a declaration, else
  * the SHA-256 of the canonical JSON of the rendered body (secret references in place of the secrets).
  */
-export function renderedHash(a: StoredArtifact, vars: VariableValues): string {
+export function renderedHash(a: StoredArtifact, vars: VariableValues, credentials?: CredentialIssuances): string {
   try {
     if (a.channel === 'ddm') return serverTokenOf({ identifier: a.identifier, type: a.artifactType, payload: declarationPayload(a, vars) });
-    return sha256Hex(canonicalize(renderBody(a, vars)));
+    return sha256Hex(canonicalize(renderBody(a, vars, credentials)));
   } catch (err) {
     if (err instanceof RenderError) throw err;
     throw new RenderError('invalid_value');
@@ -163,6 +203,8 @@ interface PlistCtx {
   raw: boolean;
   /** The PayloadUUID of each companion of the profile, by ref (lower case). */
   refs: ReadonlyMap<string, string>;
+  /** The UUIDs of the anchors of each credential of the profile, by its ref (an anchor key's marker). */
+  anchors: ReadonlyMap<string, string[]>;
 }
 
 function secretValue(x: PlistCtx, id: string, key: SchemaKey | undefined, depth: number): PlistValue {
@@ -195,7 +237,11 @@ function toPlist(x: PlistCtx, v: JsonValue, key: SchemaKey | undefined, depth: n
   if (typeof v === 'string' || typeof v === 'boolean') return v;
   if (Array.isArray(v)) {
     const element = key?.type === 'array' ? key.subkeys?.[0] : undefined;
-    return v.map((e) => toPlist(x, e, element, depth + 1)).filter((e): e is PlistValue => e !== undefined);
+    return v.flatMap((e): Array<PlistValue | undefined> => {
+      // The marker of a credential in an array (an anchor key): the UUIDs of its anchors.
+      const anchors = isPayloadRef(e) ? x.anchors.get(e.$payloadRef.toLowerCase()) : undefined;
+      return anchors ? anchors : [toPlist(x, e, element, depth + 1)];
+    }).filter((e): e is PlistValue => e !== undefined);
   }
   if (isSecretRef(v)) return secretValue(x, v.$secret, key, depth);
   if (isPayloadRef(v)) {
@@ -216,15 +262,41 @@ function toPlist(x: PlistCtx, v: JsonValue, key: SchemaKey | undefined, depth: n
   return out;
 }
 
+/** The keys of a SCEP snapshot that sit beside its PayloadContent (Apple's com.apple.security.scep). */
+const SCEP_OUTER_KEYS: ReadonlySet<string> = new Set(['KeyIsExtractable', 'AllowAllAppsAccess']);
+
+/** The values of a credential payload: its snapshot as plist values, its secret put in (never in a hash). */
+function credentialPlist(p: Record<string, JsonValue>, type: string, credentialSecrets: CredentialSecrets | undefined): PlistDict {
+  if (!CREDENTIAL_PAYLOAD_TYPES.has(type)) throw new RenderError('invalid_value', 'PayloadType');
+  const cred = isObject(p.credential) ? p.credential : null;
+  const template = cred && typeof cred.template === 'string' ? cred.template : '';
+  if (!cred || !template || !isObject(cred.snapshot)) throw new RenderError('credential_unavailable', type);
+  const secret = credentialSecrets?.get(template);
+  if (secret === undefined) throw new RenderError('credential_pending', type);
+  let snapshot: PlistDict;
+  try {
+    snapshot = plistFromTypedJson(cred.snapshot) as PlistDict;
+  } catch {
+    throw new RenderError('invalid_value', type);
+  }
+  if (type === 'com.apple.security.acme') return { ...snapshot, ...(secret !== '' ? { ClientIdentifier: secret } : {}) };
+  const outer: PlistDict = {};
+  const inner: PlistDict = {};
+  for (const [k, v] of Object.entries(snapshot)) (SCEP_OUTER_KEYS.has(k) ? outer : inner)[k] = v;
+  if (secret !== '') inner.Challenge = secret;
+  return { ...outer, PayloadContent: inner };
+}
+
 /**
  * The configuration profile of an artifact for a device: the dictionary the command bus installs (PayloadContent
  * in clear: the bus encrypts it for the device when it carries a secret). `hash`: the rendered hash of the
  * artifact for this device (PayloadUUIDs derive from it). The payloads of a raw profile keep their own
  * identifiers and UUIDs (they may refer to each other by UUID).
  */
-export function profilePlist(a: StoredArtifact, vars: VariableValues, hash: string, secrets: SecretValues, catalog: AppleCatalogView): PlistDict {
+export function profilePlist(a: StoredArtifact, vars: VariableValues, hash: string, secrets: SecretValues, catalog: AppleCatalogView,
+  credentialSecrets?: CredentialSecrets, credentials?: CredentialIssuances): PlistDict {
   if (a.channel !== 'profile') throw new RenderError('invalid_value');
-  const body = renderBody(a, vars);
+  const body = renderBody(a, vars, credentials);
   const raw = a.artifactType === RAW_PROFILE_TYPE;
   const content = Array.isArray(body.PayloadContent) ? body.PayloadContent : [];
   if (content.length === 0) throw new RenderError('invalid_value', 'PayloadContent');
@@ -236,10 +308,30 @@ export function profilePlist(a: StoredArtifact, vars: VariableValues, hash: stri
     const ref = refOf(p, i);
     if (ref !== null) refs.set(ref, derivedUuid(hash, 'ref:' + ref));
   });
-  const x: PlistCtx = { secrets, raw, refs };
+  // The anchors of the credentials (never in a raw profile): a credential with none still answers (an empty array).
+  const anchors = new Map<string, string[]>();
+  content.forEach((p, i) => {
+    const ref = refOf(p, i);
+    if (ref === null || !isObject(p)) return;
+    if (isCredentialPayload(p) && !anchors.has(ref)) anchors.set(ref, []);
+    if (typeof p.anchorOf === 'string' && p.anchorOf !== '') {
+      const of = p.anchorOf.toLowerCase();
+      anchors.set(of, [...(anchors.get(of) ?? []), refs.get(ref)!]);
+    }
+  });
+  const x: PlistCtx = { secrets, raw, refs, anchors };
   const payloads = content.map((p, i): PlistDict => {
     if (!isObject(p) || typeof p.PayloadType !== 'string' || !p.PayloadType) throw new RenderError('invalid_value', 'PayloadType');
     const type = p.PayloadType;
+    if (!raw && isCredentialPayload(p)) {
+      return {
+        ...credentialPlist(p, type, credentialSecrets),
+        PayloadType: type,
+        PayloadVersion: 1,
+        PayloadIdentifier: `${a.identifier}.${i + 1}`,
+        PayloadUUID: refOf(p, i) !== null ? refs.get(refOf(p, i)!)! : derivedUuid(hash, i),
+      };
+    }
     if (FORBIDDEN_PAYLOAD_TYPES.has(type.toLowerCase())) throw new RenderError('forbidden_payload');
     const entry = raw ? undefined : catalog.entry(type);
     const values = toPlist(x, isObject(p.values) ? p.values : {}, entry ? { name: type, type: 'dictionary', subkeys: entry.keys } : undefined, 1) as PlistDict;

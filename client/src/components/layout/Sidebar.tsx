@@ -26,6 +26,7 @@ import {
   Contact,
   QrCode,
   Plug,
+  BadgeCheck,
   AppWindow,
   KeyRound,
   X,
@@ -272,6 +273,8 @@ export function Sidebar({ variant = 'default', onRequestClose }: SidebarProps = 
   const hasEnrollmentCap = tenantCaps.has('mdm.enrollment.manage');
   //   - settings / mdm.integrations.manage → Apple integrations (push certificate, ADE servers, deadlines)
   const hasIntegrationsCap = tenantCaps.has('settings') || tenantCaps.has('mdm.integrations.manage');
+  // Dynamic certificates (P0-3 §6): the reader gate of /api/mdm/pki.
+  const hasCertificatesCap = tenantCaps.has('settings') || tenantCaps.has('mdm.certificates.manage');
   //   - audit.read / approvals.review / devices.manage → Security (the
   //     journal; the approvals; the guarded actions)
   const hasSecurityCap = tenantCaps.has('audit.read') || tenantCaps.has('approvals.review') || tenantCaps.has('devices.manage');
@@ -499,6 +502,9 @@ export function Sidebar({ variant = 'default', onRequestClose }: SidebarProps = 
       : []),
     ...(admin || hasIntegrationsCap
       ? [{ label: t('nav.integrations', 'Integrations'), path: '/integrations', icon: <Plug size={18} /> } as NavItem]
+      : []),
+    ...(admin || hasCertificatesCap
+      ? [{ label: t('nav.certificates') || 'Certificates', path: '/certificates', icon: <BadgeCheck size={18} /> } as NavItem]
       : []),
   ];
 
