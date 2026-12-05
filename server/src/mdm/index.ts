@@ -26,6 +26,11 @@ import { requestComplianceEvaluation } from './apple/requests';
 import { policiesSetupContributor } from './apple/setupContributor';
 import { registerComplianceJobs } from './compliance/jobs';
 import { registerMdmJobs } from './jobs';
+import { registerStoreMetadataSecretName } from './apps/storeMetadata';
+import { downloadMetricsFamilies } from './apps/internal/download';
+import { registerDownloadUrlKeySecretName } from '../surface/tokens';
+import { registerMetricsCollector } from '../ops/metrics';
+import { PUBLISH_ACTION, PUBLISH_APPROVAL, executeAppVersionPublish } from './apps/internal/versions';
 import { registerPolicyJobs } from './policies/jobs';
 import { executePolicyPublish, onPolicyPublishClosed } from './policies/publish';
 import { requestDeviceResolution, resolveAtOnboarding } from './policies/triggers';
@@ -34,6 +39,7 @@ import deviceRoutes from './routes/devices.routes';
 import endUserRoutes from './routes/endUsers.routes';
 import policyRoutes from './routes/policies.routes';
 import appRoutes from './routes/apps.routes';
+import selfServiceRoutes from './routes/selfService.routes';
 import deviceViewRoutes from './routes/deviceViews.routes';
 import smartGroupRoutes from './routes/smartGroups.routes';
 import { smartGroupAlertDefinitions } from './groups/alerts';
@@ -109,6 +115,12 @@ export function registerMdmModule(): void {
 
   // ── Durable jobs (§10.5) ───────────────────────────────────────────────────
   registerMdmJobs();
+  // P0-7 T2: the key of the Apps and Books Metadata API (App Store search and lookup), an instance secret of the vault.
+  registerStoreMetadataSecretName();
+  // P0-7 T6: the HMAC key of the signed download URLs of the internal apps (an instance secret, created at its first
+  // use), and the counters of those downloads (no tenant label).
+  registerDownloadUrlKeySecretName();
+  registerMetricsCollector('mdm.app-downloads', () => downloadMetricsFamilies());
   registerPolicyJobs();
   // The onboarding of a device (§10.4; registry by channel, lot AN-P): its policies are resolved, in the tenant's
   // context. Apple (apple.device-onboard): once its identity certificate is known, the artifacts settled before its
@@ -187,6 +199,16 @@ export function registerMdmModule(): void {
     { name: 'app.created', criticality: 'standard', label: 'App added to the catalog' },
     { name: 'app.updated', criticality: 'standard', label: 'App of the catalog updated' },
     { name: 'app.archived', criticality: 'standard', label: 'App of the catalog archived' },
+    // Apps, P0-7: self-service requests (T3), internal app versions (T4, T8: the publication is critical, in the
+    // transaction of the effect, under a second factor, D7), AppConfig specifications (T7).
+    { name: 'app.self_service_requested', criticality: 'standard', label: 'Self-service install requested' },
+    { name: 'app.self_service_cancelled', criticality: 'standard', label: 'Self-service install request cancelled' },
+    { name: 'app.self_service_removed_by_user', criticality: 'standard', label: 'Self-service app removed by the user' },
+    { name: 'app.version_uploaded', criticality: 'standard', label: 'Internal app version uploaded' },
+    { name: 'app.version_published', criticality: 'critical', label: 'Internal app version published' },
+    { name: 'app.version_withdrawn', criticality: 'standard', label: 'Internal app version withdrawn' },
+    { name: 'app.config_spec_imported', criticality: 'standard', label: 'AppConfig specification imported' },
+    { name: 'app.config_spec_removed', criticality: 'standard', label: 'AppConfig specification removed' },
     // Saved views of the device list (P0-5 T2, D6): the shared ones only, never a private view.
     { name: 'device_view.shared_created', criticality: 'standard', label: 'Shared device view created' },
     { name: 'device_view.shared_updated', criticality: 'standard', label: 'Shared device view changed' },
@@ -220,6 +242,11 @@ export function registerMdmModule(): void {
   // publish, a batch of assignment changes, a group moved in the tree or deleted (policies/groupTree.ts, S12), devices
   // moved, the governed changes of the dynamic groups and of the facts of a device (groups/governance.ts, P0-5 T7).
   registerApprovalRequestType('mdm_policy_publish', executePolicyPublish, { onClosed: onPolicyPublishClosed });
+  // The publication of a version of an internal app (P0-7 §4.3, D7): a second factor at least (its floor, no stored
+  // default), a second approver when the matrix says 'restricted' (executed as the requester, the file of the request).
+  registerRestrictableActions([{ key: PUBLISH_ACTION, label: 'Publish a version of an internal app', category: 'MDM' }], {},
+    { [PUBLISH_ACTION]: { level: 'sensitive' } });
+  registerApprovalRequestType(PUBLISH_APPROVAL, executeAppVersionPublish);
 
   // ── Secret references of the documents (DM17; coffre-secrets §6.4): kept alive by the garbage collection of
   //    tenant_secrets while a version, an assignment or an artifact refers to them.
@@ -236,6 +263,8 @@ export function createMdmRouter(): Router {
   router.use('/smart-groups', smartGroupRoutes);
   router.use('/', policyRoutes);
   router.use('/', appRoutes);
+  // The self-service of a device (P0-7 T4): /devices/:id/self-service, the device resolved by the devices' rule.
+  router.use('/', selfServiceRoutes);
   router.use('/', deviceRoutes);
   return router;
 }

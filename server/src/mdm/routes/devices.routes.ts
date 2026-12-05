@@ -141,7 +141,7 @@ declare module 'express-serve-static-core' {
  * tenant for the global view, through a team of the caller for a non-administrator; 404 out of reach.
  * `write`: write access too (rw scope; 403 otherwise).
  */
-function resolveDevice(write: boolean) {
+export function resolveDevice(write: boolean) {
   return async (req: Request, _res: Response, next: NextFunction): Promise<void> => {
     try {
       const id = parseRequestDeviceId(req.params.id);

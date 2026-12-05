@@ -1,5 +1,7 @@
 import type { Knex } from 'knex';
-import { MDM_STALE_AFTER_DAYS_DEFAULT, PUBLISH_APPROVAL_THRESHOLDS, SETTINGS_KEYS } from '@obligarth/shared';
+import {
+  APP_SETTINGS_KEYS, APPS_STOREFRONT_DEFAULT, APPS_STOREFRONT_RE, MDM_STALE_AFTER_DAYS_DEFAULT, PUBLISH_APPROVAL_THRESHOLDS, SETTINGS_KEYS,
+} from '@obligarth/shared';
 import { db } from '../db';
 
 // =============================================================================
@@ -48,4 +50,16 @@ export async function fleetShareFloor(q: Knex | Knex.Transaction, tenantId: numb
   const v = row?.value;
   const n = typeof v === 'number' ? v : typeof v === 'string' ? Number(v) : NaN;
   return Number.isInteger(n) && n >= 1 && n <= T.fleetShareFloorMax ? n : T.fleetShareFloorDefault;
+}
+
+/**
+ * apps.storefront of a tenant (P0-7 D10, T2): the App Store country of its searches and lookups, a row of the
+ * settings table (scope global), 'fr' by default. A value that is not two lower-case letters is ignored. Read in `q`,
+ * the caller's context (the tenant's own row).
+ */
+export async function appsStorefront(q: Knex | Knex.Transaction, tenantId: number): Promise<string> {
+  const row = await q('settings').where({ tenant_id: tenantId, scope: 'global', key: APP_SETTINGS_KEYS.APPS_STOREFRONT })
+    .whereNull('scope_id').first('value') as { value: unknown } | undefined;
+  const v = typeof row?.value === 'string' ? row.value.trim().replace(/^"(.*)"$/, '$1').toLowerCase() : '';
+  return APPS_STOREFRONT_RE.test(v) ? v : APPS_STOREFRONT_DEFAULT;
 }

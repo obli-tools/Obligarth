@@ -13,6 +13,20 @@ export const SETTINGS_KEYS = {
 
 export type SettingKey = typeof SETTINGS_KEYS[keyof typeof SETTINGS_KEYS];
 
+// ── Settings of the apps of a tenant (P0-7) ──────────────────────────────────
+// Text settings of the tenant (rows of the settings table, scope global), read by the apps module only: kept out of
+// SETTINGS_KEYS, the numeric and boolean catalog the settings panels and routes serve (SettingDefinition,
+// HARDCODED_DEFAULTS).
+export const APP_SETTINGS_KEYS = {
+  APPS_STOREFRONT: 'apps.storefront',   // the App Store country of the searches and lookups (D10)
+} as const;
+export type AppSettingKey = typeof APP_SETTINGS_KEYS[keyof typeof APP_SETTINGS_KEYS];
+
+/** The App Store country of a tenant without a setting (D10). */
+export const APPS_STOREFRONT_DEFAULT = 'fr';
+/** A storefront: ISO 3166-1 alpha-2, lower case (app_store_metadata.storefront). */
+export const APPS_STOREFRONT_RE = /^[a-z]{2}$/;
+
 export interface SettingDefinition {
   key: SettingKey;
   label: string;

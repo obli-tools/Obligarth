@@ -21,6 +21,21 @@ const opsEnv = readOpsConfig(process.env, parseInt(process.env.PORT || '3001', 1
 // refused at start, and outside lab the prerequisites of a pilot as well (ops/stage.ts stageStartupErrors).
 const stageEnv = readStageConfig(process.env);
 
+// The App Store metadata provider (P0-7 T2, decision D1): APP_STORE_METADATA_PROVIDER = auto (default: the Apps and
+// Books Metadata API when its key is in the vault, else the interim iTunes Search API) | itunes | abm | off. The
+// instance override app_config 'apps.metadata_provider' (same values) wins over it (storeMetadata.ts), so the search
+// can be turned off without touching the compose file. APP_STORE_METADATA_LAB_BASE_URL: laboratory only (the stage
+// lab; refused at start at any other stage), the base URL of a local fake iTunes provider of the test bench (http and
+// the loopback then admitted for that base only).
+const APP_STORE_PROVIDER_VALUES = ['auto', 'itunes', 'abm', 'off'] as const;
+type AppStoreProviderValue = typeof APP_STORE_PROVIDER_VALUES[number];
+function appsConfigFromEnv(): { metadataProvider: AppStoreProviderValue | 'invalid'; metadataLabBaseUrl: string } {
+  const raw = (process.env.APP_STORE_METADATA_PROVIDER ?? '').trim().toLowerCase();
+  const metadataProvider: AppStoreProviderValue | 'invalid' = raw === '' ? 'auto'
+    : (APP_STORE_PROVIDER_VALUES as readonly string[]).includes(raw) ? raw as AppStoreProviderValue : 'invalid';
+  return { metadataProvider, metadataLabBaseUrl: (process.env.APP_STORE_METADATA_LAB_BASE_URL ?? '').trim() };
+}
+
 function publicUrlFromEnv(): string {
   const appUrl = (process.env.APP_URL || '').trim();
   if (appUrl) return appUrl.replace(/\/+$/, '');
@@ -154,6 +169,8 @@ export const config = {
   ops: opsEnv.config,
   /** OBLIGARTH_STAGE: lab | pilot | production (D8). See ops/stage.ts. */
   stage: stageEnv.stage,
+  /** The apps (P0-7 T2): the App Store metadata provider (APP_STORE_METADATA_PROVIDER) and the laboratory base URL. */
+  apps: appsConfigFromEnv(),
   clientOrigin: process.env.CLIENT_ORIGIN || 'http://localhost:5173',
   forceHttps: process.env.FORCE_HTTPS === 'true',
   appName: process.env.APP_NAME || 'Obligarth',
@@ -291,6 +308,12 @@ export function startupConfigErrors(): string[] {
   // profiles (CNF-02, P0-13 T1) and the generated notice (USR-01, P0-13 T5) are installed by registerPrivacyModule in
   // every process. APPLE_ALLOW_DEFAULT_NOTICE is still read (existing .env files) but has no effect since P0-13, and is
   // refused outside the stage lab (above); an incomplete notice is refused at the enrollment outside the stage lab (D7).
+  // The App Store metadata provider (P0-7 T2): refused in every environment.
+  if (config.apps.metadataProvider === 'invalid') errors.push('APP_STORE_METADATA_PROVIDER must be auto (the default), itunes, abm or off.');
+  if (config.apps.metadataLabBaseUrl) {
+    if (config.stage !== 'lab') errors.push('APP_STORE_METADATA_LAB_BASE_URL is a laboratory setting: remove it outside OBLIGARTH_STAGE=lab.');
+    else if (!/^https?:\/\/[^\s/]+\/?$/i.test(config.apps.metadataLabBaseUrl)) errors.push('APP_STORE_METADATA_LAB_BASE_URL must be an http(s) origin (http://127.0.0.1:port).');
+  }
   const migrateOnBoot = process.env.MIGRATE_ON_BOOT;
   if (migrateOnBoot !== undefined && migrateOnBoot !== '' && migrateOnBoot !== 'true' && migrateOnBoot !== 'false') {
     errors.push(`MIGRATE_ON_BOOT must be true or false (empty: true), not "${migrateOnBoot}".`);

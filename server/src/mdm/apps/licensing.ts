@@ -70,9 +70,12 @@ export async function licenseGate(trx: Knex.Transaction, tenantId: number, devic
     .map((d) => [Number(d.id), d]));
 
   // What each row needs.
-  interface Need { row: GateRow; storeId: string | null; kind: LicenseKind; serial: string | null; cuid: string | null; maa: string | null }
+  // An internal app (its ManifestRef, P0-7 T6) needs no licence of Apps and Books: ready as it is, never
+  // license_unavailable.
+  interface Need { row: GateRow; storeId: string | null; kind: LicenseKind; serial: string | null; cuid: string | null; maa: string | null; manifest?: true }
   const needs: Need[] = rows.map((row) => {
     const l = licenseOfBody(row.artifact_key, row.body);
+    if (l.manifest) return { row, storeId: null, kind: l.kind, serial: null, cuid: null, maa: null, manifest: true };
     const d = devices.get(Number(row.device_id));
     const serial = l.kind === 'device' && d?.serial_number && /^[A-Za-z0-9-]{1,64}$/.test(d.serial_number) ? d.serial_number : null;
     const userOk = l.kind === 'user' && d?.user_uuid && d.managed_apple_account && d.user_status !== 'departed';
@@ -136,6 +139,7 @@ export async function licenseGate(trx: Knex.Transaction, tenantId: number, devic
   const associate = new Map<string, { tokenId: string; adamId: string; pricingParam: string; serials: Set<string>; cuids: Set<string>; deviceOfSerial: Map<string, number> }>();
   const createUsers = new Map<string, Map<string, string>>();
   const decide = (n: Need): Decision => {
+    if (n.manifest) return 'ready';
     if (!n.storeId || (n.kind === 'device' ? !n.serial : !n.cuid)) return 'unavailable';
     const a = assignmentOf.get(`${n.storeId}|${n.serial ?? ''}|${n.cuid ?? ''}`);
     if (a?.state === 'associated') return 'ready';

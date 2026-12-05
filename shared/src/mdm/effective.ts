@@ -20,6 +20,9 @@ export const UNAVAILABLE_REASONS = [
   // The bridge agent older than the first version of a family (agent:appconfig:<id> before 1.4.2, lot P1-QR §6 ter):
   // never sent, the detail names the version it needs.
   'agent_too_old',
+  // P0-7: an app assigned as 'available' is offered, not installed, until a request (self-service); an ad hoc IPA
+  // whose profile does not list the device; an app whose channel (DDM, command, agent) cannot deliver it.
+  'self_service_offered', 'device_not_provisioned', 'channel_unsupported',
 ] as const;
 export type UnavailableReason = typeof UNAVAILABLE_REASONS[number];
 

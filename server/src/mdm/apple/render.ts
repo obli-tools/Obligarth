@@ -74,6 +74,27 @@ export function renderBody(a: StoredArtifact, vars: VariableValues): Record<stri
   return a.body;
 }
 
+// ── Internal apps (P0-7 T6, §4.3) ──────────────────────────────────────────────
+// The body of an internal app names its manifest by ManifestRef ('<app uuid>:<sha256 of the version>', compile.ts):
+// the same for every device, so its rendered hash is stable. When its command is written, the URL of the manifest,
+// signed for the device and valid 15 days, takes its place (manifestURL, reconcile.ts): it never enters a hash, an
+// artifact nor a log line.
+
+const MANIFEST_REF_RE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):([0-9a-f]{64})$/;
+
+/** The app and the file a body's ManifestRef names; null when the body has none (an App Store app) or a malformed one. */
+export function manifestRefOf(body: Record<string, JsonValue>): { appUuid: string; sha256: string } | null {
+  const m = typeof body.ManifestRef === 'string' ? MANIFEST_REF_RE.exec(body.ManifestRef) : null;
+  return m ? { appUuid: m[1], sha256: m[2] } : null;
+}
+
+/** The rendered body of an internal app with the signed URL of the device's manifest in place of its ManifestRef. */
+export function withManifestUrl(body: Record<string, JsonValue>, manifestUrl: string): Record<string, JsonValue> {
+  if (!/^https:\/\/[^\s]+$/.test(manifestUrl) || manifestUrl.length > 2000) throw new RenderError('invalid_value', 'manifestURL');
+  const { ManifestRef: _ref, ...rest } = body;
+  return { ...rest, manifestURL: manifestUrl };
+}
+
 /** A typed JSON value as plain JSON (a declaration): a date as its text, data as base64, a real or a big integer
  *  as a number. A secret reference has no place in a declaration. */
 function plainJson(v: JsonValue, depth = 0): JsonValue {

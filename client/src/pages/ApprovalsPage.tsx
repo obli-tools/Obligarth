@@ -180,12 +180,48 @@ function payloadRows(v: unknown, path = '', out: Array<[string, string]> = [], d
 
 const MAX_ROWS = 80;
 
+const APP_VERSION_PUBLISH_REQUEST_TYPE = 'mdm_app_version_publish';
+
+/** The publication of a version of an internal app (P0-7): the app, the version, the file's digest and, for an IPA,
+ *  the expiry of its provisioning profile. Older requests (without these fields) show what they carry. */
+function AppVersionPublishSummary({ payload }: { payload: unknown }) {
+ const { t, i18n } = useTranslation();
+ const p = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+ const str = (v: unknown) => (typeof v === 'string' && v ? v : null);
+ const version = str(p.bundleVersion);
+ const short = str(p.shortVersion);
+ const expires = str(p.profileExpiresAt);
+ const rows: Array<[string, string]> = [
+  [t('approvals.appVersion.app') || 'App', [str(p.appName), str(p.identifier)].filter(Boolean).join(' · ') || `#${String(p.appId ?? '')}`],
+  [t('approvals.appVersion.version') || 'Version', version ? (short ? `${short} (${version})` : version) : '—'],
+  [t('approvals.appVersion.file') || 'File', p.fileKind === 'apk' ? (t('approvals.appVersion.fileApk') || 'APK (bridge agent)') : p.fileKind === 'ipa' ? (t('approvals.appVersion.fileIpa') || 'IPA (Apple)') : '—'],
+  ['SHA-256', str(p.sha256) ?? '—'],
+ ];
+ if (p.fileKind !== 'apk') {
+  rows.push([t('approvals.appVersion.profileExpires') || 'Provisioning profile expires', expires ? new Date(expires).toLocaleString(i18n.language) : '—']);
+ }
+ return (
+ <div className="mt-1 rounded bg-bg-tertiary p-2 text-left">
+ <p className="text-[10px] uppercase text-text-muted mb-1">{t('approvals.appVersion.title') || 'Publication of an internal app version'}</p>
+ <dl className="grid grid-cols-[minmax(0,max-content)_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-[11px]">
+ {rows.map(([k, v]) => (
+ <div key={k} className="contents">
+ <dt className="text-text-muted">{k}</dt>
+ <dd className="text-text-primary break-all font-mono">{v}</dd>
+ </div>
+ ))}
+ </dl>
+ </div>
+ );
+}
+
 /** What the approved request will execute (its payload, read-only). A publication, a batch of assignments or a
  *  change of the tree of groups has its own rendering: the change and the counters of its preview first, its keys
  *  last (MDM-B5b-C16: the generic table stops at 80 lines and listed the keys first). */
 function PayloadTable({ payload, requestType }: { payload: unknown; requestType?: string }) {
  const { t } = useTranslation();
  if (requestType === POLICY_PUBLISH_REQUEST_TYPE) return <PolicyPublishSummary payload={payload} />;
+ if (requestType === APP_VERSION_PUBLISH_REQUEST_TYPE) return <AppVersionPublishSummary payload={payload} />;
  const rows = payloadRows(payload ?? {});
  const shown = rows.slice(0, MAX_ROWS);
  return (

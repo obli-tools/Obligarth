@@ -330,7 +330,9 @@ export function registerMvpCommandSpecs(): void {
       if (p.identifier !== undefined) out.Identifier = p.identifier;
       if (p.manifestURL !== undefined) out.ManifestURL = p.manifestURL;
       if (p.managementFlags !== undefined) out.ManagementFlags = p.managementFlags;
-      if (p.configuration !== undefined) out.Configuration = plistFromJson(p.configuration);
+      // P0-7 T7: the typed markers of the managed configuration ($int, $real, $date, $data) become <integer>, <real>,
+      // <date>, <data>; a value without a marker is written exactly as plistFromJson writes it (same plist, same hash).
+      if (p.configuration !== undefined) out.Configuration = plistFromTypedJson(p.configuration);
       if (p.attributes !== undefined) out.Attributes = plistFromJson(p.attributes);
       if (p.purchaseMethod !== undefined) out.Options = { PurchaseMethod: p.purchaseMethod };
       if (p.changeManagementState !== undefined) out.ChangeManagementState = p.changeManagementState;

@@ -24,6 +24,8 @@ export * from './operations';
 export * from './integrations';
 // Catalog of apps and Apps and Books (lot C4, modele §8, integration-apple-edge §11.3).
 export * from './apps';
+// AppConfig specification of an app and the check of a managed configuration (P0-7 §5).
+export * from './appConfig';
 // Android bridge agent (agent-pont-android §4, §7): contract vocabulary and views of the console.
 export * from './legacyAgent';
 // Bench station (lot BANC): enrollment by ADB, the agent as the owner of the device.

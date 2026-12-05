@@ -607,6 +607,8 @@ export interface LegacyAgentRequiredAppView {
   lastAttempt: { commandId: string; state: LegacyAgentCommandState; resultCode: string | null; at: string } | null;
   openCommandId: string | null;
   nextAttemptAt: string | null;
+  /** P0-7 T8: the source is an app of the catalog (kind apk, its published version) rather than a policy (policy null). */
+  app?: { id: number; name: string } | null;
 }
 
 export interface LegacyAgentRequiredAppsView {

@@ -21,6 +21,16 @@ import { db } from '../../db';
 import { asTenant } from '../../db/context';
 import { vppNotifyHandlers } from '../integrations/vpp.routes.public';
 import { isNoticeIncomplete } from '../../privacy/notice/errors';
+import { pipeline } from 'node:stream';
+import type { DbActor } from '../../db/context';
+import { blobSize, openRange } from '../../storage/blobStore';
+import {
+  acquireDownloadSlot, countDownload, countDownloadBytes, downloadAccess, manifestPlist, parseByteRange, releaseDownloadSlot, signedUrl,
+  type DownloadGrant,
+} from '../../mdm/apps/internal/download';
+
+/** The database actor of the downloads of the internal apps (P0-7 T6). */
+const APPS_DOWNLOAD: DbActor = Object.freeze({ type: 'enrollment', name: 'apps-download' }) as DbActor;
 
 // =============================================================================
 // Device surface of the brain (docs: integration-apple-edge §10.8, I5),
@@ -39,6 +49,9 @@ import { isNoticeIncomplete } from '../../privacy/notice/errors';
 //   POST /t/:key/byod/enroll                   BYOD: 401 (sign in) or, with the bearer, the profile
 //   GET  /t/:key/byod/auth, POST               BYOD: web view of the device (notice, invitation code) → 303
 //   POST /t/:key/vpp/:ref/notify              Apps and Books: notifications (lot C4, vpp.routes.public.ts)
+//   GET  /t/:key/apps/:versionUuid/manifest.plist?t=   internal app: its manifest (P0-7 T6, signed URL)
+//   GET  /t/:key/apps/:versionUuid/app.ipa?t=          internal app: its IPA, by range (206, 416), 20 at a time
+//                                                      per tenant (503); mdm/apps/internal/download.ts
 // Common rules: a key out of the alphabet or unknown, an unknown route, a
 // method not allowed → the same 404, no body; an invalid link of the tenant →
 // the same translated page (404), whatever the reason (unknown, another
@@ -414,6 +427,72 @@ export function createAppleDeviceSurface(): Router {
 
   // ── Apps and Books: the notifications of Apple (lot C4) ───────────────────
   router.post('/vpp/:ref/notify', route('POST /t/:key/vpp/:ref/notify'), ...vppNotifyHandlers((res) => locals(res).tenant.tenantId));
+
+  // ── Internal apps (P0-7 T6, §4.3): the manifest and the IPA, for a URL signed for the device ─────
+  // Every refusal (token, device, version, no recent InstallApplication) is the same 404 (mdm/apps/internal/download.ts).
+  // A whole site behind one address downloads together: a generous limiter per address, a bare 429.
+  const downloadLimiter = rateLimit({
+    windowMs: 60_000, limit: 600, standardHeaders: false, legacyHeaders: false,
+    keyGenerator: (req) => `dl:${req.ip ?? 'unknown'}`, handler: (_req, res) => { res.status(429).end(); },
+    validate: { xForwardedForHeader: false, trustProxy: false },
+  });
+  const grantOf = (req: Request, res: Response): Promise<DownloadGrant | null> => {
+    const t = locals(res).tenant;
+    return asTenant(t.tenantId, APPS_DOWNLOAD, () => downloadAccess(db, t.tenantId, String(req.params.versionUuid ?? ''), req.query.t));
+  };
+
+  router.get('/apps/:versionUuid/manifest.plist', route('GET /t/:key/apps/:versionUuid/manifest.plist'), downloadLimiter, asyncHandler(async (req, res) => {
+    const t = locals(res).tenant;
+    const grant = await grantOf(req, res);
+    const ipaUrl = grant ? await signedUrl(t.key, t.tenantId, grant.deviceId, grant.version.uuid, 'app.ipa') : null;
+    if (!grant || !ipaUrl) { countDownload('manifest', 'not_found'); notFound(res); return; }
+    countDownload('manifest', 'ok');
+    res.status(200).type('text/xml; charset=utf-8');
+    res.end(manifestPlist(grant.version, ipaUrl));
+  }));
+
+  router.get('/apps/:versionUuid/app.ipa', route('GET /t/:key/apps/:versionUuid/app.ipa'), downloadLimiter, asyncHandler(async (req, res) => {
+    const t = locals(res).tenant;
+    const grant = await grantOf(req, res);
+    const size = grant ? await blobSize(t.tenantId, grant.version.sha256, 'ipa') : null;
+    if (!grant || size === null) { countDownload('ipa', 'not_found'); notFound(res); return; }
+    if (!acquireDownloadSlot(t.tenantId)) {
+      countDownload('ipa', 'busy');
+      res.status(503).setHeader('Retry-After', '30');
+      res.end();
+      return;
+    }
+    let released = false;
+    const release = (): void => { if (!released) { released = true; releaseDownloadSlot(t.tenantId); } };
+    res.on('close', release);
+    try {
+      const ask = parseByteRange(req.headers.range, size);
+      if (ask.kind === 'unsatisfiable') {
+        countDownload('ipa', 'range_not_satisfiable');
+        res.status(416).setHeader('Content-Range', `bytes */${size}`);
+        res.end();
+        release();
+        return;
+      }
+      const opened = await openRange(t.tenantId, grant.version.sha256, 'ipa', ask.kind === 'range' ? { start: ask.start, end: ask.end } : null);
+      if (!opened) { countDownload('ipa', 'not_found'); notFound(res); release(); return; }
+      const length = opened.end - opened.start + 1;
+      res.status(ask.kind === 'range' ? 206 : 200);
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Content-Length', String(length));
+      if (ask.kind === 'range') res.setHeader('Content-Range', `bytes ${opened.start}-${opened.end}/${opened.size}`);
+      countDownload('ipa', ask.kind === 'range' ? 'partial' : 'ok');
+      if (req.method === 'HEAD') { opened.stream.destroy(); res.end(); release(); return; }
+      pipeline(opened.stream, res, (err) => {
+        release();
+        if (err) countDownload('ipa', 'failed'); else countDownloadBytes(length);
+      });
+    } catch (err) {
+      release();
+      throw err;
+    }
+  }));
 
   // Anything else (route, method): the uniform 404.
   router.use((_req: Request, res: Response) => { notFound(res); });

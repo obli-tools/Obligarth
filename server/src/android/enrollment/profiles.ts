@@ -118,7 +118,7 @@ export async function checkAndroidKioskProfile(q: Knex | Knex.Transaction, tenan
 
 /** Is the package a live Android app of the tenant's catalog (RLS and tenant explicit)? */
 export async function kioskAppInCatalog(q: Knex | Knex.Transaction, tenantId: number, pkg: string): Promise<boolean> {
-  const row = await q('apps').where({ tenant_id: tenantId, platform_family: 'android', identifier: pkg }).whereNull('archived_at').first('id');
+  const row = await q('apps').where({ tenant_id: tenantId, platform_family: 'android', identifier: pkg }).whereNot('kind', 'apk').whereNull('archived_at').first('id');
   return !!row;
 }
 

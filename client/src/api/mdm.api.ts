@@ -4,6 +4,8 @@ import type {
   DeviceFacets, DeviceLocations, DeviceProfileView, DeviceSummary, EndUser, EndUserImportReport, EnrollmentEpisode, GuardOutcome,
   ImpactDevicesPage, MdmFleetPoint, MdmFleetSummary, Policy, PolicyConflict, PolicyContentV1, PolicyImpact,
   PolicyValidationIssue, PolicyVersion, SchemaEntry, SubmitOutcome, AppCatalogEntry, AppDetail, KnownVpnUuid,
+  AppStoreSearchResult, AppVersionView, InternalAppUploadResult, AppConfigSpec, AppConfigIssue, SelfServiceCatalogItem,
+  SelfServiceRequestView, JsonValue,
 } from '@obligarth/shared';
 import type { DEVICE_CONTACT_FILTERS, DeviceListSortKey } from '@obligarth/shared';
 import type { AppleFormTypeDetail, AppleFormTypeSummary } from '@obligarth/shared';
@@ -360,7 +362,8 @@ export const mdmApi = {
     const res = await apiClient.get<ApiResponse<AppDetail>>(`/mdm/apps/${id}`);
     return res.data.data!;
   },
-  async createApp(body: { kind: 'app_store' | 'custom'; storeId: string; identifier: string; name: string; publisher?: string | null; iconUrl?: string | null }): Promise<AppCatalogEntry> {
+  /** identifier and name may be left out when the App Store lookup of storeId answers (P0-7: the server fills them). */
+  async createApp(body: { kind: 'app_store' | 'custom'; storeId: string; identifier?: string; name?: string; publisher?: string | null; iconUrl?: string | null }): Promise<AppCatalogEntry> {
     const res = await apiClient.post<ApiResponse<AppCatalogEntry>>('/mdm/apps', body);
     return res.data.data!;
   },
@@ -370,6 +373,94 @@ export const mdmApi = {
   },
   async archiveApp(id: number): Promise<AppCatalogEntry> {
     const res = await apiClient.post<ApiResponse<AppCatalogEntry>>(`/mdm/apps/${id}/archive`);
+    return res.data.data!;
+  },
+
+  // ── App Store search (P0-7 T2) ─────────────────────────────────────────────
+  /** 503 storeSearchUnavailable (provider off), 503 storeSearchBusy (Retry-After), 502 storeSearchFailed. */
+  async searchAppStore(term: string, platform: 'ios' | 'ipados', country?: string): Promise<AppStoreSearchResult[]> {
+    const res = await apiClient.get<ApiResponse<AppStoreSearchResult[]>>('/mdm/app-store/search', { params: query({ term, platform, country }) });
+    return res.data.data ?? [];
+  },
+  async lookupAppStore(ref: { storeId: string } | { bundleId: string }, country?: string): Promise<AppStoreSearchResult[]> {
+    const res = await apiClient.get<ApiResponse<AppStoreSearchResult[]>>('/mdm/app-store/lookup', { params: query({ ...ref, country }) });
+    return res.data.data ?? [];
+  },
+
+  // ── Internal apps (P0-7 T5, T8) ────────────────────────────────────────────
+  /** The first step of the two-step upload: the raw IPA as application/octet-stream, read and checked by the server
+   *  (413 payloadTooLarge, 422 with the code of the refusal). `onProgress` receives the fraction sent (0 to 1). */
+  async uploadInternalApp(file: File | Blob, onProgress?: (fraction: number) => void, signal?: AbortSignal): Promise<InternalAppUploadResult> {
+    const res = await apiClient.post<ApiResponse<InternalAppUploadResult>>('/mdm/apps/internal/upload', file, {
+      headers: { 'Content-Type': 'application/octet-stream' },
+      timeout: 60 * 60_000,
+      signal,
+      onUploadProgress: (e) => { if (onProgress && e.total) onProgress(Math.min(1, e.loaded / e.total)); },
+    });
+    return res.data.data!;
+  },
+  /** The second step: the version 'uploaded' of an IPA ({sha256}) or of a confirmed APK package ({legacyPackageId}). */
+  async createInternalApp(body: { sha256: string; appId?: number } | { legacyPackageId: string; appId?: number }): Promise<InternalAppCreated> {
+    const res = await apiClient.post<ApiResponse<InternalAppCreated>>('/mdm/apps/internal', body);
+    return res.data.data!;
+  },
+  async listAppVersions(appId: number): Promise<AppVersionView[]> {
+    const res = await apiClient.get<ApiResponse<AppVersionView[]>>(`/mdm/apps/${appId}/versions`);
+    return res.data.data ?? [];
+  },
+  /** Publication: done (the second factor asked by the interceptor), or `null` when a second approver is required
+   *  (202): nothing is published yet. */
+  async publishVersion(appId: number, versionId: number): Promise<AppVersionView | null> {
+    const res = await apiClient.post<ApiResponse<AppVersionView>>(`/mdm/apps/${appId}/versions/${versionId}/publish`, {});
+    return res.status === 202 ? null : res.data.data!;
+  },
+  /** No new delivery of the version; nothing is uninstalled. */
+  async withdrawVersion(appId: number, versionId: number): Promise<AppVersionView> {
+    const res = await apiClient.post<ApiResponse<AppVersionView>>(`/mdm/apps/${appId}/versions/${versionId}/withdraw`, {});
+    return res.data.data!;
+  },
+
+  // ── AppConfig (P0-7 T7) ────────────────────────────────────────────────────
+  async getConfigSpec(appId: number): Promise<StoredConfigSpec | null> {
+    const res = await apiClient.get<ApiResponse<StoredConfigSpec | null>>(`/mdm/apps/${appId}/config-spec`);
+    return res.data.data ?? null;
+  },
+  /** An AppConfig XML file (strict reader on the server: 422 appConfigSpecInvalid, 422 appConfigBundleMismatch). */
+  async putConfigSpec(appId: number, xmlText: string): Promise<ImportedConfigSpec> {
+    const res = await apiClient.put<ApiResponse<ImportedConfigSpec>>(`/mdm/apps/${appId}/config-spec`, xmlText,
+      { headers: { 'Content-Type': 'application/xml' }, transformRequest: [(d) => d] });
+    return res.data.data!;
+  },
+  async deleteConfigSpec(appId: number): Promise<void> {
+    await apiClient.delete(`/mdm/apps/${appId}/config-spec`);
+  },
+  async validateAppConfig(appId: number, config?: Record<string, JsonValue>): Promise<{ issues: AppConfigIssue[]; hasSpec: boolean }> {
+    const res = await apiClient.post<ApiResponse<{ issues: AppConfigIssue[]; hasSpec: boolean }>>(`/mdm/apps/${appId}/config/validate`, config ? { config } : {});
+    return res.data.data ?? { issues: [], hasSpec: false };
+  },
+  /** A property list (XML text, or the bytes of a binary one) read as a managed configuration: nothing stored. */
+  async importPlist(input: string | ArrayBuffer | Blob): Promise<{ config: Record<string, JsonValue>; suspectSecrets: string[] }> {
+    const binary = typeof input !== 'string';
+    const res = await apiClient.post<ApiResponse<{ config: Record<string, JsonValue>; suspectSecrets: string[] }>>('/mdm/app-config/plist-import', input, {
+      headers: { 'Content-Type': binary ? 'application/octet-stream' : 'application/xml' }, transformRequest: [(d) => d],
+    });
+    return res.data.data!;
+  },
+
+  // ── Self-service (P0-7 T4) ─────────────────────────────────────────────────
+  async listSelfService(deviceId: number): Promise<SelfServiceCatalogItem[]> {
+    const res = await apiClient.get<ApiResponse<SelfServiceCatalogItem[]>>(`/mdm/devices/${deviceId}/self-service`);
+    return res.data.data ?? [];
+  },
+  /** `shared`: an app of the master's library (appTenantId = 1). Idempotent: an active request comes back. */
+  async requestSelfService(deviceId: number, appId: number, shared = false): Promise<SelfServiceRequestView> {
+    const res = await apiClient.post<ApiResponse<SelfServiceRequestView>>(`/mdm/devices/${deviceId}/self-service/${appId}/install`, {},
+      { params: shared ? { appTenantId: 1 } : undefined, headers: { 'Idempotency-Key': newIdempotencyKey() } });
+    return res.data.data!;
+  },
+  async cancelSelfService(deviceId: number, appId: number, shared = false): Promise<SelfServiceRequestView> {
+    const res = await apiClient.delete<ApiResponse<SelfServiceRequestView>>(`/mdm/devices/${deviceId}/self-service/${appId}/install`,
+      { params: shared ? { appTenantId: 1 } : undefined });
     return res.data.data!;
   },
 
@@ -436,6 +527,28 @@ export const mdmApi = {
     return res.data.data!;
   },
 };
+
+/** The AppConfig specification of an app (GET /api/mdm/apps/:id/config-spec). */
+export interface StoredConfigSpec {
+  spec: AppConfigSpec;
+  source: 'appconfig_xml' | 'manual';
+  rawSha256: string | null;
+  updatedAt: string;
+}
+
+/** A specification just imported: what the reader skipped (codes only), and whether one was replaced. */
+export interface ImportedConfigSpec extends StoredConfigSpec {
+  warnings: Array<{ code: string; key?: string }>;
+  replaced: boolean;
+}
+
+/** POST /api/mdm/apps/internal: the app (created or reused) and its new version 'uploaded'. */
+export interface InternalAppCreated { app: AppCatalogEntry; version: AppVersionView; appCreated: boolean }
+
+/** An Idempotency-Key for a request the user may send twice (a double tap). */
+function newIdempotencyKey(): string {
+  try { return crypto.randomUUID(); } catch { return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 14)}`; }
+}
 
 export interface EndUserFields {
   email?: string | null;

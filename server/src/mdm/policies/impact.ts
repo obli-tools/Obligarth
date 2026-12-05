@@ -324,8 +324,11 @@ export async function computeImpact(q: Knex | Knex.Transaction, tenantId: number
   const current: DeviceSet = deviceIds.length ? await loadDevices(q, tenantId, deviceIds) : { devices: [] as ResolutionDevice[], groupAncestors: new Map() };
   const next = reshape ? reshape(current) : current;
   const { devices } = current;
-  const before = resolveDevices({ ...state, devices, groupAncestors: current.groupAncestors, catalog });
-  const after = resolveDevices({ ...proposed, devices: next.devices, groupAncestors: next.groupAncestors, catalog });
+  // The self-service requests (P0-7 T3) come from the same loader as the resolution's (loadDevices); a change moves
+  // none: before and after read the current set's.
+  const selfService = current.selfService;
+  const before = resolveDevices({ ...state, devices, groupAncestors: current.groupAncestors, catalog, selfService });
+  const after = resolveDevices({ ...proposed, devices: next.devices, groupAncestors: next.groupAncestors, catalog, selfService });
 
   const keys = new Map<string, { added: number; changed: number; removed: number; notApplicable: number }>();
   const keyStat = (k: string) => {

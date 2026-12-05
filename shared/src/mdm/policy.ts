@@ -135,8 +135,9 @@ export interface AssignmentChange {
 }
 
 /** Non-blocking warnings of a change of assignments (lot P0-2, tranche T7). vpnUuidUnknown: an app is given a per-app VPN
- *  (AppleAppOptions.vpnUuid) that no com.apple.vpn.managed.applayer payload of the tenant's policies carries. */
-export type AssignmentWarning = 'vpnUuidUnknown';
+ *  (AppleAppOptions.vpnUuid) that no com.apple.vpn.managed.applayer payload of the tenant's policies carries.
+ *  appConfigUnknownKey (lot P0-7, tranche T7): an app's configuration names a key its AppConfig specification does not know. */
+export type AssignmentWarning = 'vpnUuidUnknown' | 'appConfigUnknownKey';
 
 export type SubmitOutcome =
   | { outcome: 'published'; versionId: number; impact: PolicyImpact }

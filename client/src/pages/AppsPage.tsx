@@ -3,14 +3,12 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import toast from 'react-hot-toast';
 import { AppWindow, Archive, LayoutGrid, List, Plus, RefreshCw, Search, ShoppingBag, Smartphone, Target } from 'lucide-react';
-import { SocketEvents, type AppCatalogEntry, type AppDetail, type VppAssetView } from '@obligarth/shared';
+import { SocketEvents, type AppCatalogEntry, type AppDetail } from '@obligarth/shared';
 import { mdmApi } from '@/api/mdm.api';
-import { integrationsApi } from '@/api/integrations.api';
 import { isStepUpHandled } from '@/api/client';
 import { useAuthStore } from '@/store/authStore';
 import { registerSocketListener } from '@/socket/socketListeners';
 import { PageContainer } from '@/components/common/PageContainer';
-import { Modal } from '@/components/common/Modal';
 import { Drawer } from '@/components/common/Drawer';
 import { Button } from '@/components/common/Button';
 import { useConfirm } from '@/components/common/ConfirmDialog';
@@ -20,6 +18,10 @@ import { formatDateTime } from '@/components/mdm/PlatformIcon';
 import { AppIcon } from '@/components/apps/AppIcon';
 import { deliveryLabel, deliveryTone } from '@/components/apps/delivery';
 import { apiErrorMessage, trCode } from '@/utils/apiError';
+import { AddAppModal } from '@/components/mdm/apps/AddAppModal';
+import { AppVersionsSection } from '@/components/mdm/apps/AppVersionsSection';
+import { AppConfigSpecSection } from '@/components/mdm/apps/AppConfigSpecSection';
+import { Pill } from '@/components/mdm/apps/appsUi';
 
 // The catalog of apps (modele-donnees-mdm §8, lot C4): the apps of the tenant (App Store and Custom Apps of Apple
 // Business, licensed by Apps and Books), their licences, what the inventory shows of them, their delivery, and their
@@ -28,8 +30,6 @@ import { apiErrorMessage, trCode } from '@/utils/apiError';
 // its App Store id; its bundle identifier and name are typed (no call to Apple from the console). The Android apps of
 // the tenant (lot AN-E) are listed here too; they are added from managed Google Play and opened on their own page
 // (/apps/android).
-
-const fieldCls = 'mt-1 w-full rounded border border-border bg-bg-secondary px-2 py-1.5 text-sm text-text-primary';
 
 function errorToast(err: unknown): void {
   if (!isStepUpHandled(err)) toast.error(apiErrorMessage(err), { duration: 8000 });
@@ -80,9 +80,10 @@ export function AppsPage() {
     android: apps?.filter((a) => a.platformFamily === 'android').length ?? 0,
   }), [apps]);
   const shown = useMemo(() => (apps ?? []).filter((a) => family === 'all' || a.platformFamily === family), [apps, family]);
-  // An Android app opens on its own page (managed Google Play); reading it there needs mdm.apps.manage.
+  // An Android app opens on its own page (managed Google Play); reading it there needs mdm.apps.manage. An APK of the
+  // bridge agent (P0-7) opens here, with its versions.
   const open = (a: AppCatalogEntry) => {
-    if (a.platformFamily === 'android') { if (canManage) navigate(`/apps/android?app=${a.uuid}`); } else select(a.id);
+    if (a.platformFamily === 'android' && a.kind !== 'apk') { if (canManage) navigate(`/apps/android?app=${a.uuid}`); } else select(a.id);
   };
 
   return (
@@ -159,6 +160,7 @@ export function AppsPage() {
                   </span>
                 </span>
                 {a.archivedAt && <span className="absolute right-2 top-2"><StateBadge tone="gray" label={t('apps.archived') || 'Archived'} /></span>}
+                <CardPills app={a} />
               </button>
             ))}
           </div>
@@ -184,6 +186,7 @@ export function AppsPage() {
                           <span className="font-medium text-text-primary">{a.name}</span>
                           {a.platformFamily === 'android' && <span className="ml-2"><StateBadge tone="green" label={t('androidApps.badge') || 'Android'} /></span>}
                           {a.archivedAt && <span className="ml-2"><StateBadge tone="gray" label={t('apps.archived') || 'Archived'} /></span>}
+                          <span className="ml-2 inline-flex gap-1 align-middle"><CardPills app={a} inline /></span>
                           {a.publisher && <span className="block text-xs text-text-muted">{a.publisher}</span>}
                         </span>
                       </span>
@@ -201,7 +204,8 @@ export function AppsPage() {
             </table>
           </div>
         )}
-      {adding && <AddAppModal onClose={() => setAdding(false)} onCreated={(a) => { setAdding(false); load(); select(a.id); }} />}
+      {adding && <AddAppModal onClose={() => setAdding(false)} onCreated={(a) => { setAdding(false); load(); select(a.id); }}
+        onOpen={(appId) => { setAdding(false); select(appId); }} />}
       <Drawer open={selected !== null} onClose={() => select(null)} size="lg" title={t('apps.detailTitle') || 'App'} icon={<AppWindow className="w-5 h-5 text-accent" />}>
         {selected !== null && <AppDetailPanel id={selected} canManage={canManage} onChanged={load} onArchived={() => { select(null); load(); }} />}
       </Drawer>
@@ -220,6 +224,19 @@ function FamilyTag({ family }: { family: AppCatalogEntry['platformFamily'] }) {
   );
 }
 
+/** The install mode and what the app carries (P0-7): self-service, AppConfig specification, published version. */
+function CardPills({ app, inline = false }: { app: AppCatalogEntry; inline?: boolean }) {
+  const { t } = useTranslation();
+  const pills = [];
+  if (app.installMode === 'available' || app.installMode === 'mixed') {
+    pills.push(<Pill key="ss" tone="blue" title={app.installMode === 'mixed' ? (t('apps.installMode.mixed') || 'Required on some targets, self-service on others') : undefined}>{t('apps.selfServiceBadge') || 'Self-service'}</Pill>);
+  }
+  if (app.configSpec) pills.push(<Pill key="cs" tone="violet">{t('apps.configSpec.badge') || 'AppConfig'}</Pill>);
+  if (app.currentVersion) pills.push(<Pill key="v" tone="green">{app.currentVersion.shortVersion ?? app.currentVersion.bundleVersion}</Pill>);
+  if (!pills.length) return null;
+  return inline ? <>{pills}</> : <span className="absolute left-2 top-2 flex flex-wrap gap-1">{pills}</span>;
+}
+
 function LicenceTag({ app }: { app: AppCatalogEntry }) {
   const { t } = useTranslation();
   if (app.platformFamily === 'android') return <span />;
@@ -228,68 +245,6 @@ function LicenceTag({ app }: { app: AppCatalogEntry }) {
     <span className="tabular-nums" title={t('apps.licenceCounts', { available: app.licenses.available, total: app.licenses.total }) || undefined}>
       {app.licenses.available}/{app.licenses.total}
     </span>
-  );
-}
-
-function AddAppModal({ onClose, onCreated }: { onClose: () => void; onCreated: (a: AppCatalogEntry) => void }) {
-  const { t } = useTranslation();
-  const [assets, setAssets] = useState<VppAssetView[]>([]);
-  const [assetId, setAssetId] = useState<number | ''>('');
-  const [storeId, setStoreId] = useState('');
-  const [kind, setKind] = useState<'app_store' | 'custom'>('app_store');
-  const [identifier, setIdentifier] = useState('');
-  const [name, setName] = useState('');
-  const [publisher, setPublisher] = useState('');
-  const [busy, setBusy] = useState(false);
-  useEffect(() => { integrationsApi.vppAssets().then((l) => setAssets(l.filter((a) => a.productType !== 'Book' && a.appId === null))).catch(() => setAssets([])); }, []);
-  useEffect(() => {
-    const a = assets.find((x) => x.id === assetId);
-    if (a) setStoreId(a.adamId);
-  }, [assetId, assets]);
-  const ok = /^[0-9]{1,20}$/.test(storeId) && /^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$/.test(identifier) && name.trim().length > 0;
-  const create = async () => {
-    setBusy(true);
-    try {
-      const a = await mdmApi.createApp({ kind, storeId, identifier: identifier.trim(), name: name.trim(), publisher: publisher.trim() || null });
-      toast.success(t('apps.created') || 'App added to the catalog');
-      onCreated(a);
-    } catch (err) { errorToast(err); } finally { setBusy(false); }
-  };
-  return (
-    <Modal open onClose={() => { if (!busy) onClose(); }} title={t('apps.add') || 'Add an app'}
-      footer={<Button size="sm" loading={busy} disabled={!ok} onClick={create}>{t('common.create') || 'Create'}</Button>}>
-      <div className="space-y-3 text-sm">
-        <label className="block">{t('apps.fromLicence') || 'From a licence of the tenant'}
-          <select className={fieldCls} value={assetId} onChange={(e) => setAssetId(e.target.value ? Number(e.target.value) : '')}>
-            <option value="">{assets.length ? (t('apps.pickLicence') || 'Pick a licence…') : (t('apps.noFreeLicence') || 'No licence without an app of the catalog')}</option>
-            {assets.map((a) => (
-              <option key={a.id} value={a.id}>{`${a.adamId} · ${a.pricingParam} · ${t('apps.licenceCounts', { available: a.availableCount, total: a.totalCount }) || `${a.availableCount} available of ${a.totalCount}`}`}</option>
-            ))}
-          </select>
-        </label>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <label className="block">{t('apps.storeId') || 'App Store id'}
-            <input className={fieldCls} inputMode="numeric" value={storeId} onChange={(e) => { setStoreId(e.target.value.trim()); setAssetId(''); }} placeholder="361309726" />
-          </label>
-          <label className="block">{t('apps.kind') || 'Kind'}
-            <select className={fieldCls} value={kind} onChange={(e) => setKind(e.target.value as 'app_store' | 'custom')}>
-              <option value="app_store">{t('apps.kindAppStore') || 'App Store'}</option>
-              <option value="custom">{t('apps.kindCustom') || 'Custom App (Apple Business)'}</option>
-            </select>
-          </label>
-        </div>
-        <label className="block">{t('apps.identifier') || 'Identifier'}
-          <input className={`${fieldCls} font-mono`} value={identifier} onChange={(e) => setIdentifier(e.target.value)} placeholder="com.example.app" autoCapitalize="off" spellCheck={false} />
-        </label>
-        <label className="block">{t('apps.name') || 'Name'}
-          <input className={fieldCls} maxLength={255} value={name} onChange={(e) => setName(e.target.value)} />
-        </label>
-        <label className="block">{t('apps.publisher') || 'Publisher'}
-          <input className={fieldCls} maxLength={255} value={publisher} onChange={(e) => setPublisher(e.target.value)} />
-        </label>
-        <p className="text-xs text-text-muted">{t('apps.addHelp') || 'The identifier is the bundle identifier of the app; it must match what the devices report. Without a licence, the app is listed but not installed.'}</p>
-      </div>
-    </Modal>
   );
 }
 
@@ -320,6 +275,10 @@ function AppDetailPanel({ id, canManage, onChanged, onArchived }: { id: number; 
         <div><dt className="text-text-muted">{t('apps.platforms') || 'Platforms'}</dt><dd>{app.supportedPlatforms.length ? app.supportedPlatforms.join(', ') : '—'}</dd></div>
         <div><dt className="text-text-muted">{t('apps.licences') || 'Licences'}</dt>
           <dd>{app.licenses ? (t('apps.licenceDetail', { available: app.licenses.available, assigned: app.licenses.assigned, total: app.licenses.total }) || `${app.licenses.available} available, ${app.licenses.assigned} assigned, ${app.licenses.total} in all`) : (t('apps.noLicence') || 'No licence')}</dd></div>
+        <div><dt className="text-text-muted">{t('apps.installMode.title') || 'Installation'}</dt>
+          <dd>{app.installMode ? (t(`apps.installMode.${app.installMode}`) || app.installMode) : '—'}</dd></div>
+        {app.platformFamily === 'apple' && <div><dt className="text-text-muted">{t('apps.configSpec.title') || 'AppConfig specification'}</dt>
+          <dd>{app.configSpec ? (t('apps.configSpec.present') || 'Imported') : (t('apps.configSpec.absent') || 'None')}</dd></div>}
         <div><dt className="text-text-muted">{t('apps.metadataRefreshed') || 'Synchronised'}</dt><dd>{app.metadataRefreshedAt ? formatDateTime(app.metadataRefreshedAt) : '—'}</dd></div>
       </dl>
       <section className="space-y-1">
@@ -337,8 +296,10 @@ function AppDetailPanel({ id, canManage, onChanged, onArchived }: { id: number; 
           </div>
         )}
       </section>
+      {(app.kind === 'enterprise' || app.kind === 'apk') && <AppVersionsSection app={app} canManage={canManage} onChanged={() => { load(); onChanged(); }} />}
+      {app.platformFamily === 'apple' && canManage && <AppConfigSpecSection appId={app.id} canManage={canManage} />}
       {!app.archivedAt && (
-        <AssignmentsPanel resource={{ id: app.id, tenantId: app.tenantId, name: app.name, type: 'app', published: true }} canManage={canManage}
+        <AssignmentsPanel resource={{ id: app.id, tenantId: app.tenantId, name: app.name, type: 'app', published: true, app: { kind: app.kind, hasPublishedVersion: !!app.currentVersion } }} canManage={canManage}
           onChanged={() => { load(); onChanged(); }} />
       )}
       {canManage && !app.archivedAt && (

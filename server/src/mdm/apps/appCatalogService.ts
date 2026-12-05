@@ -1,11 +1,14 @@
 import type { Knex } from 'knex';
 import { z } from 'zod';
 import {
-  APPLE_APP_KINDS_MVP, APPLE_APP_OPTION_DEFAULTS, APPLE_APP_VPN_UUID_MAX, MASTER_TENANT_ID, appArtifactKey, isSecretRef,
-  type AppCatalogEntry, type AppDetail, type AppleAppOptions, type JsonValue,
+  APPLE_APP_KINDS_MVP, APPLE_APP_OPTION_DEFAULTS, APP_INSTALL_MODES, APPLE_APP_VPN_UUID_MAX, MASTER_TENANT_ID, appArtifactKey,
+  type AppCatalogEntry, type AppDetail, type AppInstallMode, type AppleAppOptions, type AppVersionView, type ApkSigningInfo,
+  type IpaSigningInfo, type JsonValue,
 } from '@obligarth/shared';
 import { AppError } from '../../middleware/errorHandler';
 import { platformsOfAsset } from '../../apple/integrations/vppRules';
+import type { StoreLookupOutcome } from './storeMetadata';
+import { MAX_CONFIG_BYTES, canonicalConfigValue, checkConfigValue, holdsConfigSecret } from './appConfigValues';
 
 // =============================================================================
 // The catalog of apps (docs: modele-donnees-mdm §8.1, §8.2, §8.4; lot C4):
@@ -22,43 +25,14 @@ import { platformsOfAsset } from '../../apple/integrations/vppRules';
 const IDENTIFIER_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$/;
 const STORE_ID_RE = /^[0-9]{1,20}$/;
 const PLATFORMS = ['ios', 'ipados', 'macos', 'tvos', 'visionos'] as const;
-const MAX_CONFIG_BYTES = 64 * 1024;
-const MAX_CONFIG_DEPTH = 10;
 
 const iso = (v: Date | string | null | undefined): string | null => (v ? new Date(v).toISOString() : null);
 
 // ── Options of an app assignment (section 8.2) ─────────────────────────────────
 
-/** A value of a managed configuration: plist-compatible (no null), variables allowed in strings. */
-function checkConfigValue(v: unknown, depth: number, path: string): string | null {
-  if (depth > MAX_CONFIG_DEPTH) return `${path}: too deep`;
-  if (v === null || v === undefined) return `${path}: null is not a plist value`;
-  if (typeof v === 'string' || typeof v === 'boolean') return null;
-  if (typeof v === 'number') return Number.isFinite(v) ? null : `${path}: not a finite number`;
-  if (Array.isArray(v)) {
-    for (const [i, x] of v.entries()) { const e = checkConfigValue(x, depth + 1, `${path}[${i}]`); if (e) return e; }
-    return null;
-  }
-  if (typeof v === 'object') {
-    for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
-      if (!k || k.length > 255) return `${path}: key length`;
-      const e = checkConfigValue(x, depth + 1, `${path}.${k}`);
-      if (e) return e;
-    }
-    return null;
-  }
-  return `${path}: not a plist value`;
-}
-
-/** Does a value hold a secret (a reference, or a value typed to become one)? */
-function holdsSecret(v: unknown, depth = 0): boolean {
-  if (depth > MAX_CONFIG_DEPTH + 1 || !v || typeof v !== 'object') return false;
-  if (isSecretRef(v) || Object.prototype.hasOwnProperty.call(v, '$secretValue')) return true;
-  return (Array.isArray(v) ? v : Object.values(v as Record<string, unknown>)).some((x) => holdsSecret(x, depth + 1));
-}
-
 export const AppleAppOptionsSchema = z.object({
-  install: z.literal('required').default('required'),
+  // P0-7 T3: 'available' offers the app in self-service (installed on request only, by the command InstallApplication).
+  install: z.enum(APP_INSTALL_MODES).default('required'),
   removable: z.boolean().default(APPLE_APP_OPTION_DEFAULTS.removable),
   removeOnUnenroll: z.boolean().default(APPLE_APP_OPTION_DEFAULTS.removeOnUnenroll),
   preventBackup: z.boolean().default(APPLE_APP_OPTION_DEFAULTS.preventBackup),
@@ -74,7 +48,7 @@ export const AppleAppOptionsSchema = z.object({
 
 /** The options of an app assignment, validated, defaults filled (what assignments.options stores). */
 export function normalizeAppOptions(raw: unknown): AppleAppOptions & Record<string, JsonValue> {
-  if (raw && typeof raw === 'object' && holdsSecret((raw as Record<string, unknown>).config)) {
+  if (raw && typeof raw === 'object' && holdsConfigSecret((raw as Record<string, unknown>).config)) {
     throw new AppError(422, 'A managed app configuration carries no secret at this stage', 'appConfigSecretUnsupported');
   }
   const r = AppleAppOptionsSchema.safeParse(raw ?? {});
@@ -83,9 +57,20 @@ export function normalizeAppOptions(raw: unknown): AppleAppOptions & Record<stri
     throw new AppError(400, `options.${i?.path.join('.') || ''}: ${i?.message ?? 'invalid'}`, 'invalidRequest', { field: 'options' });
   }
   const o = r.data;
+  // An app offered in self-service (P0-7 D3): the user may always remove it (removable forced to true, whatever was
+  // given), and it never takes over an app the user installed (a required app's option): refused.
+  if (o.install === 'available') {
+    if (o.takeOver) {
+      throw new AppError(400, 'options.takeOver: not allowed for an app offered in self-service', 'invalidRequest', { field: 'options.takeOver' });
+    }
+    o.removable = true;
+  }
   if (o.config !== undefined) {
+    // P0-7 T7: plist-compatible values and the typed markers $int, $real, $date, $data (appConfigValues.ts); a
+    // configuration without a marker is kept as it is (the same valueHash).
     const err = checkConfigValue(o.config, 0, 'config');
     if (err) throw new AppError(400, `options.${err}`, 'invalidRequest', { field: 'options' });
+    o.config = canonicalConfigValue(o.config);
     if (Buffer.byteLength(JSON.stringify(o.config), 'utf8') > MAX_CONFIG_BYTES) throw new AppError(400, 'options.config: too large', 'invalidRequest', { field: 'options' });
   }
   const out: Record<string, JsonValue> = {
@@ -102,8 +87,9 @@ export function normalizeAppOptions(raw: unknown): AppleAppOptions & Record<stri
 export const AppCreateBody = z.object({
   kind: z.enum(APPLE_APP_KINDS_MVP),
   storeId: z.string().regex(STORE_ID_RE),
-  identifier: z.string().regex(IDENTIFIER_RE),
-  name: z.string().trim().min(1).max(255),
+  // P0-7 T2: optional when the lookup of storeId answers (the server fills them); required otherwise (storeLookupEmpty).
+  identifier: z.string().regex(IDENTIFIER_RE).optional(),
+  name: z.string().trim().min(1).max(255).optional(),
   publisher: z.string().trim().max(255).nullable().optional(),
   iconUrl: z.string().url().max(1024).refine((u) => u.startsWith('https://'), 'iconUrl must be an HTTPS URL').nullable().optional(),
   supportedPlatforms: z.array(z.enum(PLATFORMS)).max(PLATFORMS.length).optional(),
@@ -122,7 +108,46 @@ export const AppPatchBody = z.object({
 interface AppRow {
   id: number; uuid: string; tenant_id: number; platform_family: 'apple' | 'android'; kind: string; identifier: string; store_id: string | null;
   name: string; publisher: string | null; icon_url: string | null; supported_platforms: string[] | null; minimum_os_version: string | null;
-  license_mode: 'vpp' | 'none'; metadata_refreshed_at: Date | null; created_at: Date; updated_at: Date; archived_at: Date | null;
+  license_mode: 'vpp' | 'none'; metadata?: unknown; metadata_refreshed_at: Date | null; created_at: Date; updated_at: Date; archived_at: Date | null;
+}
+
+/** metadata.overrides (P0-7 T2): the fields an administrator typed, never replaced by the refresh of the metadata. */
+function overridesIn(metadata: unknown): string[] {
+  let m: unknown = metadata;
+  if (typeof m === 'string') { try { m = JSON.parse(m); } catch { m = null; } }
+  const o = (m && typeof m === 'object' ? (m as { overrides?: unknown }).overrides : null);
+  return Array.isArray(o) ? o.filter((x): x is string => typeof x === 'string') : [];
+}
+
+/** The column of a field of the API (the names metadata.overrides holds). */
+const OVERRIDE_FIELD_OF_COLUMN: Readonly<Record<string, string>> = {
+  name: 'name', publisher: 'publisher', icon_url: 'iconUrl', minimum_os_version: 'minimumOsVersion', supported_platforms: 'supportedPlatforms',
+};
+
+/** The kinds of an internal app, with versions (P0-7: an IPA, an APK of the bridge agent). */
+const INTERNAL_KINDS: ReadonlySet<string> = new Set(['enterprise', 'apk']);
+
+interface AppVersionRow {
+  id: number; uuid: string; app_id: number; file_kind: 'ipa' | 'apk'; sha256: string; size_bytes: string | number; bundle_version: string;
+  short_version: string | null; minimum_os_version: string | null; supported_platforms: string[] | null; signing: Record<string, unknown> | null;
+  provisioned_udids: string[] | null; state: AppVersionView['state']; created_at: Date; published_at: Date | null; withdrawn_at: Date | null;
+}
+
+/** A version of an internal app as the console sees it (never the UDIDs of an ad hoc profile: their count). */
+export function appVersionView(v: AppVersionRow): AppVersionView {
+  const s = v.signing ?? {};
+  const str = (k: string): string | null => (typeof s[k] === 'string' ? s[k] as string : null);
+  const signing: IpaSigningInfo | ApkSigningInfo = v.file_kind === 'apk'
+    ? { signerSha256: str('signerSha256') }
+    : { teamId: str('teamId') ?? '', teamName: str('teamName'), profileName: str('profileName'),
+        profileKind: s.profileKind === 'ad_hoc' ? 'ad_hoc' : 'enterprise', profileExpiresAt: str('profileExpiresAt'),
+        certExpiresAt: str('certExpiresAt'), certSha256: str('certSha256') };
+  return {
+    id: Number(v.id), uuid: v.uuid, appId: Number(v.app_id), fileKind: v.file_kind, sha256: v.sha256, sizeBytes: Number(v.size_bytes),
+    bundleVersion: v.bundle_version, shortVersion: v.short_version, minimumOsVersion: v.minimum_os_version,
+    supportedPlatforms: v.supported_platforms ?? [], signing, provisionedDevices: v.provisioned_udids ? v.provisioned_udids.length : null,
+    state: v.state, createdAt: iso(v.created_at)!, publishedAt: iso(v.published_at), withdrawnAt: iso(v.withdrawn_at),
+  };
 }
 
 export function parseAppId(raw: unknown): number {
@@ -152,12 +177,33 @@ async function entries(q: Knex | Knex.Transaction, tenantId: number, rows: AppRo
     .select('a.adam_id').sum({ total: 'a.total_count', assigned: 'a.assigned_count', available: 'a.available_count' }) as
     Array<{ adam_id: string; total: string | number; assigned: string | number; available: string | number }> : [];
   const licOf = new Map(lic.map((l) => [String(l.adam_id), { total: Number(l.total), assigned: Number(l.assigned), available: Number(l.available) }]));
+  // P0-7: how the assignments install the app (Apple: options.install; Android: options.installType, BLOCKED being no
+  // install), the published version of an internal app, the AppConfig specification.
+  const modes = await q('assignments').where({ tenant_id: tenantId, resource_type: 'app', resource_tenant_id: tenantId }).whereIn('resource_id', ids)
+    .groupBy('resource_id').select('resource_id', q.raw(`array_agg(DISTINCT CASE
+        WHEN options->>'installType' = 'BLOCKED' THEN NULL
+        WHEN options->>'install' = 'available' OR options->>'installType' = 'AVAILABLE' THEN 'available'
+        ELSE 'required' END) AS modes`)) as Array<{ resource_id: number; modes: Array<AppInstallMode | null> | null }>;
+  const modeOf = new Map(modes.map((m) => {
+    const set = (m.modes ?? []).filter((x): x is AppInstallMode => x !== null);
+    const mode: AppCatalogEntry['installMode'] = set.length === 0 ? null : set.length > 1 ? 'mixed' : set[0];
+    return [Number(m.resource_id), mode];
+  }));
+  const internalIds = rows.filter((r) => INTERNAL_KINDS.has(r.kind)).map((r) => Number(r.id));
+  const published = internalIds.length ? await q('app_versions').where({ tenant_id: tenantId, state: 'published' }).whereIn('app_id', internalIds)
+    .select() as AppVersionRow[] : [];
+  const versionOf = new Map(published.map((v) => [Number(v.app_id), appVersionView(v)]));
+  const specs = new Set((await q('app_config_specs').where({ tenant_id: tenantId }).whereIn('app_id', ids).select('app_id') as Array<{ app_id: number }>)
+    .map((x) => Number(x.app_id)));
   return rows.map((r) => ({
     id: Number(r.id), uuid: r.uuid, tenantId: Number(r.tenant_id), platformFamily: r.platform_family, kind: r.kind, identifier: r.identifier,
     storeId: r.store_id, name: r.name, publisher: r.publisher, iconUrl: r.icon_url, supportedPlatforms: r.supported_platforms ?? [],
     minimumOsVersion: r.minimum_os_version, licenseMode: r.license_mode, metadataRefreshedAt: iso(r.metadata_refreshed_at),
     createdAt: iso(r.created_at)!, updatedAt: iso(r.updated_at)!, archivedAt: iso(r.archived_at), assignments: counts.get(Number(r.id)) ?? 0,
     licenses: r.store_id ? licOf.get(r.store_id) ?? null : null,
+    installMode: modeOf.get(Number(r.id)) ?? null,
+    currentVersion: versionOf.get(Number(r.id)) ?? null,
+    configSpec: specs.has(Number(r.id)),
   }));
 }
 
@@ -192,8 +238,15 @@ export async function getApp(q: Knex | Knex.Transaction, tenantId: number, id: n
   };
 }
 
-/** « Ajouter une app » : from a licence of the tenant (the platforms of the asset) or by its App Store id. */
-export async function createApp(trx: Knex.Transaction, tenantId: number, userId: number | null, raw: unknown): Promise<AppCatalogEntry> {
+/**
+ * « Ajouter une app » : from a licence of the tenant (the platforms of the asset) or by its App Store id. P0-7 T2: when
+ * the lookup of the App Store id answered (`store`, read by the route before this transaction: prefetchStoreLookup), the
+ * server fills identifier (bundle id), name, publisher (seller), icon, minimum OS and, without a licence, the platforms;
+ * a field given by hand is kept and noted in metadata.overrides. Without an answer (provider off, unknown id),
+ * identifier and name are required (storeLookupEmpty; storeSearchBusy while the provider asks to wait).
+ */
+export async function createApp(trx: Knex.Transaction, tenantId: number, userId: number | null, raw: unknown,
+  o: { store?: StoreLookupOutcome | null } = {}): Promise<{ entry: AppCatalogEntry; source: 'store_lookup' | 'manual' }> {
   const r = AppCreateBody.safeParse(raw ?? {});
   if (!r.success) {
     const i = r.error.issues[0];
@@ -201,19 +254,41 @@ export async function createApp(trx: Knex.Transaction, tenantId: number, userId:
   }
   const b = r.data;
   if (b.licenseMode === 'none') throw new AppError(422, 'An app without a licence of Apps and Books comes in a later version', 'licenseModeUnsupported');
+  const rec = o.store?.record ?? null;
+  // Identifier and name: typed by hand, else the App Store's (a record without a bundle id leaves it to the hand).
+  const identifier = b.identifier ?? rec?.bundleId ?? null;
+  const name = b.name ?? rec?.name ?? null;
+  if (!identifier || !name) {
+    if (o.store?.failure === 'storeSearchBusy') {
+      throw new AppError(503, 'The App Store provider is busy: try again in a moment, or type the identifier and the name', 'storeSearchBusy',
+        { retryAfterSeconds: Math.max(1, Math.ceil((o.store.retryAfterMs ?? 60_000) / 1000)) });
+    }
+    throw new AppError(400, 'The App Store does not give this app: type its identifier and its name', 'storeLookupEmpty', { field: !identifier ? 'identifier' : 'name' });
+  }
+  const source: 'store_lookup' | 'manual' = rec ? 'store_lookup' : 'manual';
+  // The fields typed by hand: kept by the refresh of the metadata (mdm.apps-metadata), with or without a lookup.
+  const overrides = (['identifier', 'name', 'publisher', 'iconUrl', 'supportedPlatforms', 'minimumOsVersion'] as const).filter((k) => b[k] !== undefined);
   let platforms: string[] = b.supportedPlatforms ?? [];
   if (!b.supportedPlatforms) {
     const asset = await trx('vpp_assets').where({ tenant_id: tenantId, adam_id: b.storeId }).first('supported_platforms') as { supported_platforms: unknown } | undefined;
     const list = asset ? (typeof asset.supported_platforms === 'string' ? JSON.parse(asset.supported_platforms) : asset.supported_platforms) : [];
     platforms = Array.isArray(list) ? platformsOfAsset(list.filter((x: unknown): x is string => typeof x === 'string')) : [];
+    // Without a licence, the platforms the App Store lists.
+    if (!asset && rec) platforms = rec.supportedPlatforms.filter((p) => (PLATFORMS as readonly string[]).includes(p));
   }
+  const publisher = b.publisher !== undefined ? b.publisher : rec?.seller ?? null;
+  const iconUrl = b.iconUrl !== undefined ? b.iconUrl : rec?.iconUrl ?? null;
+  const minimumOsVersion = b.minimumOsVersion !== undefined ? b.minimumOsVersion : rec?.minimumOsVersion ?? null;
+  const metadata: Record<string, unknown> = {};
+  if (overrides.length) metadata.overrides = overrides;
   try {
     const [row] = await trx('apps').insert({
-      tenant_id: tenantId, platform_family: 'apple', kind: b.kind, identifier: b.identifier, store_id: b.storeId, name: b.name,
-      publisher: b.publisher ?? null, icon_url: b.iconUrl ?? null, supported_platforms: trx.raw('?::varchar[]', [platforms]),
-      minimum_os_version: b.minimumOsVersion ?? null, license_mode: 'vpp', created_by: userId,
+      tenant_id: tenantId, platform_family: 'apple', kind: b.kind, identifier, store_id: b.storeId, name,
+      publisher, icon_url: iconUrl, supported_platforms: trx.raw('?::varchar[]', [platforms]),
+      minimum_os_version: minimumOsVersion, license_mode: 'vpp', created_by: userId,
+      metadata: JSON.stringify(metadata), ...(rec ? { metadata_refreshed_at: trx.fn.now() } : {}),
     }).returning('*') as AppRow[];
-    return (await entries(trx, tenantId, [row]))[0];
+    return { entry: (await entries(trx, tenantId, [row]))[0], source };
   } catch (err) {
     if ((err as { code?: string }).code === '23505') throw new AppError(409, 'An app of the catalog already has this identifier', 'appIdentifierExists');
     throw err;
@@ -249,7 +324,15 @@ export async function patchApp(trx: Knex.Transaction, tenantId: number, id: numb
     set.supported_platforms = trx.raw('?::varchar[]', [b.supportedPlatforms]);
   }
   const fields = Object.keys(set);
-  if (fields.length) await trx('apps').where({ tenant_id: tenantId, id }).update({ ...set, updated_at: new Date() });
+  if (fields.length) {
+    // P0-7 T2: a field changed by hand is the administrator's from now on (the refresh of the metadata keeps it).
+    const over = new Set(overridesIn(cur.metadata));
+    for (const f of fields) if (OVERRIDE_FIELD_OF_COLUMN[f]) over.add(OVERRIDE_FIELD_OF_COLUMN[f]);
+    await trx('apps').where({ tenant_id: tenantId, id }).update({
+      ...set, updated_at: new Date(),
+      metadata: trx.raw("jsonb_set(COALESCE(metadata, '{}'::jsonb), '{overrides}', ?::jsonb, true)", [JSON.stringify([...over])]),
+    });
+  }
   return { entry: (await entries(trx, tenantId, [await appRow(trx, tenantId, id)]))[0], fields };
 }
 
@@ -294,17 +377,41 @@ export async function archiveApp(trx: Knex.Transaction, tenantId: number, id: nu
 
 /** The app an assignment names (the tenant's, or the master's library shared with it), not archived. */
 export async function assignableApp(q: Knex | Knex.Transaction, tenantId: number, resourceTenantId: number, id: number):
-  Promise<{ id: number; tenantId: number; identifier: string; name: string; platformFamily: 'apple' | 'android' }> {
-  const r = await q('apps').where({ id, tenant_id: resourceTenantId }).first('id', 'tenant_id', 'identifier', 'name', 'archived_at', 'platform_family', 'target_tenant_ids') as
-    (Pick<AppRow, 'id' | 'tenant_id' | 'identifier' | 'name' | 'archived_at' | 'platform_family'> & { target_tenant_ids: number[] | null }) | undefined;
+  Promise<{ id: number; tenantId: number; identifier: string; name: string; platformFamily: 'apple' | 'android'; kind: string }> {
+  const r = await q('apps').where({ id, tenant_id: resourceTenantId }).first('id', 'tenant_id', 'identifier', 'name', 'archived_at', 'platform_family', 'target_tenant_ids', 'kind') as
+    (Pick<AppRow, 'id' | 'tenant_id' | 'identifier' | 'name' | 'archived_at' | 'platform_family'> & { target_tenant_ids: number[] | null; kind: string }) | undefined;
   if (!r || (resourceTenantId !== tenantId && !(r.target_tenant_ids ?? []).includes(tenantId))) throw new AppError(404, 'App not found', 'appNotFound');
   if (r.archived_at) throw new AppError(409, 'An archived app is not assigned', 'appArchived');
   // Lot AN-C1 (raccord of AN-E1): an app of the tenant's own Android catalog is assigned too (never shared from the
   // master tenant: apps_android_identifier); its options are checked by the Android module (publish.ts).
   if (r.platform_family === 'android') {
     if (resourceTenantId !== tenantId) throw new AppError(404, 'App not found', 'appNotFound');
-    return { id: Number(r.id), tenantId: Number(r.tenant_id), identifier: r.identifier, name: r.name, platformFamily: 'android' };
+    // An APK of the bridge agent (P0-7 T8): assigned once a version is published (the required-apps job installs the
+    // published version; a withdrawn one installs nothing).
+    if (r.kind === 'apk' && !(await q('app_versions').where({ tenant_id: tenantId, app_id: id, file_kind: 'apk', state: 'published' }).first('id'))) {
+      throw new AppError(409, 'Publish a version of this APK before assigning it', 'appNoPublishedVersion');
+    }
+    return { id: Number(r.id), tenantId: Number(r.tenant_id), identifier: r.identifier, name: r.name, platformFamily: 'android', kind: r.kind };
   }
   if (r.platform_family !== 'apple') throw new AppError(422, 'Only Apple and Android apps are assigned', 'invalidRequest');
-  return { id: Number(r.id), tenantId: Number(r.tenant_id), identifier: r.identifier, name: r.name, platformFamily: 'apple' };
+  // An internal app (P0-7 T6) is assigned once it has a version to deliver: published, or withdrawn (the last one stays
+  // on the devices that have it). Never shared: its versions are its own tenant's.
+  if (r.kind === 'enterprise') {
+    const v = await q('app_versions').where({ tenant_id: resourceTenantId, app_id: id }).whereIn('state', ['published', 'withdrawn']).first('id');
+    if (!v) throw new AppError(409, 'Publish a version of this internal app before assigning it', 'appNoPublishedVersion');
+  }
+  return { id: Number(r.id), tenantId: Number(r.tenant_id), identifier: r.identifier, name: r.name, platformFamily: 'apple', kind: r.kind };
+}
+
+/**
+ * The options of an assignment of an APK of the bridge agent (P0-7 T8): {} or {install: 'required'} only, stored as
+ * {install: 'required'} (the job installs it, nothing else applies); 400 invalidRequest otherwise.
+ */
+export function normalizeApkOptions(raw: unknown): { install: 'required' } {
+  const o = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : null;
+  const keys = o ? Object.keys(o) : [];
+  if (!o || keys.some((k) => k !== 'install') || (o.install !== undefined && o.install !== 'required')) {
+    throw new AppError(400, 'An APK of the bridge agent is assigned as required, without other options', 'invalidRequest', { field: 'options' });
+  }
+  return { install: 'required' };
 }

@@ -176,7 +176,7 @@ export async function onStatusReport(ctx: Ctx): Promise<'applied' | 'stale' | 'i
   // tenant's profile limits the applications to the managed ones (P0-13, installedApps managed_only).
   let apps = inv.apps;
   if ((ownership === 'personal' || ownership === 'corporate_personal' || privacy.installedApps === 'managed_only') && apps.length) {
-    const catalog = new Set(await trx('apps').where({ tenant_id: tenantId, platform_family: 'android' }).whereNull('archived_at')
+    const catalog = new Set(await trx('apps').where({ tenant_id: tenantId, platform_family: 'android' }).whereNot('kind', 'apk').whereNull('archived_at')
       .whereIn('identifier', apps.map((a) => a.identifier)).pluck('identifier') as string[]);
     apps = byodApps(apps, catalog);
   }

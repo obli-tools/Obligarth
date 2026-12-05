@@ -1,6 +1,6 @@
 import type { AssignmentTargetScope, PolicyConflict, SourceScope } from '@obligarth/shared';
 import { preferredActivityConflicts } from '../android/validate';
-import { appContribution, type Contribution } from './contributions';
+import { apkAppContribution, appContribution, type Contribution } from './contributions';
 import {
   androidAppAssignmentContribution, indexAssignments, resourceKey, scopesOf,
   type ResolutionAssignment, type ResolutionInput, type ResolvedResource,
@@ -36,6 +36,7 @@ import {
 const SCOPE_OF: Record<AssignmentTargetScope, SourceScope> = { tenant: 'tenant', group: 'group', device: 'device', smart_group: 'smart_group' };
 
 export function contributionsFor(res: ResolvedResource, a: ResolutionAssignment): Contribution[] {
+  if (res.type === 'app' && res.app?.kind === 'apk') return [apkAppContribution({ id: res.id, tenantId: res.tenantId, identifier: res.app.identifier })];
   if (res.type === 'app' && res.app?.platformFamily === 'android') return [androidAppAssignmentContribution(res.app.identifier, a.options ?? {})];
   return res.type === 'app' && res.app ? [appContribution(res.app, a.options ?? {})] : res.contributions;
 }

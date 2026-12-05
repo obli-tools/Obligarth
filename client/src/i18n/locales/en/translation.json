@@ -37,7 +37,8 @@
     "device": "Device",
     "clear": "Clear",
     "import": "Import",
-    "add": "Add"
+    "add": "Add",
+    "remove": "Remove"
   },
   "nav": {
     "remoteSessions": "Remote assistance",
@@ -1960,6 +1961,14 @@
       "app_created": "App added to the catalog",
       "app_updated": "App of the catalog updated",
       "app_archived": "App of the catalog archived",
+      "app_self_service_requested": "Self-service install requested",
+      "app_self_service_cancelled": "Self-service install request cancelled",
+      "app_self_service_removed_by_user": "Self-service app removed by the user",
+      "app_version_uploaded": "Internal app version uploaded",
+      "app_version_published": "Internal app version published",
+      "app_version_withdrawn": "Internal app version withdrawn",
+      "app_config_spec_imported": "AppConfig specification imported",
+      "app_config_spec_removed": "AppConfig specification removed",
       "group_created": "Device group created",
       "group_updated": "Device group updated",
       "group_deleted": "Device group deleted",
@@ -2257,6 +2266,15 @@
     }
   },
   "approvals": {
+    "appVersion": {
+      "title": "Publication of an internal app version",
+      "app": "App",
+      "version": "Version",
+      "file": "File",
+      "fileApk": "APK (bridge agent)",
+      "fileIpa": "IPA (Apple)",
+      "profileExpires": "Provisioning profile expires"
+    },
     "approve": "Approve",
     "approveFailed": "Approval failed",
     "approveTitle": "Approve this request?",
@@ -3313,6 +3331,16 @@
           "title": "Obliwatch signals not delivered",
           "message": "{{count}} mobile security signal(s) could not be delivered to Obliwatch for 72 hours: check the link with Obliwatch, then send them again from the Integrations page."
         }
+      },
+      "apps": {
+        "internal_profile_expiring": {
+          "title": "Internal app signature expiring",
+          "message": "The signature of the internal app {{appName}} (version {{version}}) expires in {{daysLeft}} day(s) ({{notAfter}}): publish a version signed again."
+        },
+        "internal_profile_expired": {
+          "title": "Internal app signature expired",
+          "message": "The signature of the internal app {{appName}} (version {{version}}) expired on {{notAfter}}: the app no longer opens on the devices. Publish a version signed again."
+        }
       }
     },
     "errors": {
@@ -3927,7 +3955,10 @@
       "variable_unresolved": "A variable has no value for this device",
       "license_unavailable": "No license available",
       "device_revoked": "The agent of the device is revoked",
-      "agent_too_old": "Needs a newer version of the agent"
+      "agent_too_old": "Needs a newer version of the agent",
+      "self_service_offered": "Offered in self-service: installed on request",
+      "device_not_provisioned": "The provisioning profile of the app does not list this device",
+      "channel_unsupported": "The management channel of the device cannot deliver it"
     },
     "artifactState": {
       "pending": "Pending",
@@ -3949,7 +3980,10 @@
       "compile_secret_in_declaration": "A declaration cannot carry a secret",
       "compile_required": "Required key missing: {{key}}",
       "render_variable_unresolved": "A variable has no value for this device",
-      "render_secret_unavailable": "A secret of the policy is unavailable"
+      "render_secret_unavailable": "A secret of the policy is unavailable",
+      "version_withdrawn": "The version of this internal app is withdrawn: nothing is sent until a version is published",
+      "download_url_unavailable": "The download address of the internal app cannot be made (public address of the device service missing)",
+      "compile_app_version": "This internal app has no version to deliver"
     },
     "channel": {
       "ddm": "Declaration",
@@ -4539,7 +4573,46 @@
     "adminRequired": "Only an administrator of the tenant can release a destructive command.",
     "releaseRateLimited": "Too many destructive commands released in the last hour: try again later.",
     "packageNotConfirmed": "This APK was sent back by a device: confirm it in the Packages tab of the Android agent before installing it.",
-    "capabilityMissing": "Your team does not hold the capability this action needs (on this device, for a device command)."
+    "capabilityMissing": "Your team does not hold the capability this action needs (on this device, for a device command).",
+    "alreadyInstalled": "The app is installed already: remove it from the device instead of cancelling the request",
+    "apkIdentityMismatch": "The APK file does not match the package declared in the store (name or versionCode).",
+    "appConfigBundleMismatch": "This AppConfig file describes another app (its bundle identifier differs)",
+    "appConfigInvalid": "The managed configuration does not follow the AppConfig specification of the app",
+    "appConfigSpecAppleOnly": "An AppConfig specification describes an Apple app only",
+    "appConfigSpecInvalid": "The AppConfig file is refused (DTD, entity, depth, size or format)",
+    "appConfigSpecNotFound": "This app has no AppConfig specification",
+    "appKindMismatch": "This app is not an internal app",
+    "appNoPublishedVersion": "Publish a version of this internal app before assigning it",
+    "appNotOffered": "This app is not offered in self-service to this device",
+    "appVersionAlreadyPublished": "This version is published already",
+    "appVersionChanged": "The version changed since the request",
+    "appVersionNotFound": "Version not found",
+    "appVersionWithdrawn": "This version is withdrawn already",
+    "bundleIdMismatch": "The bundle identifier of the IPA is not the one of this app",
+    "developmentBuild": "A development build is refused: sign the app for Enterprise or ad hoc distribution",
+    "invalidBundleIdentifier": "The bundle identifier of the IPA is missing or invalid",
+    "invalidBundleVersion": "The version (CFBundleVersion) of the IPA is missing or invalid",
+    "ipaNotUploaded": "Upload the IPA first",
+    "ipaUnreadable": "The IPA could not be read",
+    "notAnIpa": "This file is not an IPA (a ZIP archive with one app under Payload/)",
+    "packageNotFound": "This package is not in the APK store of the tenant.",
+    "payloadTooLarge": "The file is larger than the bound of one file or than what the quota of the tenant leaves",
+    "plistImportInvalid": "This property list cannot be imported as a managed configuration",
+    "profileExpired": "The provisioning profile is expired",
+    "profileMissing": "The IPA carries no provisioning profile",
+    "profileUnreadable": "The provisioning profile of the IPA could not be read",
+    "profileUnsupported": "The provisioning profile is neither an Enterprise nor an ad hoc one",
+    "selfServiceRateLimited": "Too many self-service requests for this device: try again in an hour",
+    "selfServiceRequestNotFound": "No active self-service request for this app on this device",
+    "signerMismatch": "The signer of the APK file is not the one declared in the store.",
+    "storeLookupEmpty": "The App Store does not give this app: type its identifier and its name",
+    "storeSearchBusy": "The App Store search is busy: try again in a moment",
+    "storeSearchFailed": "The App Store could not be reached: try again later",
+    "storeSearchUnavailable": "The App Store search is not available on this instance: type the identifier and the name of the app",
+    "unsupportedMediaType": "This type of file is not accepted",
+    "unsupportedPlatform": "The app is for neither iPhone nor iPad",
+    "versionExists": "This file is a version already",
+    "versionNotNewer": "The versionCode of this APK must be above the one of the published version."
   },
   "deviceEnrollment": {
     "title": "Device enrollment",
@@ -4785,7 +4858,185 @@
       "vpnUuidHint": "The traffic of the app goes through the App-Layer VPN with this VPNUUID.",
       "vpnUuidNone": "No App-Layer VPN in the policies of this tenant: type a VPNUUID, or leave empty.",
       "vpnUuidUnknown": "No App-Layer VPN of this tenant carries this VPNUUID: the app gets no VPN until a policy defines it.",
-      "vpnUuidPolicies": "policy: {{policies}}"
+      "vpnUuidPolicies": "policy: {{policies}}",
+      "appConfigUnknownKey": "Some keys of the configuration are not in the AppConfig specification of the app: they are sent all the same."
+    },
+    "selfServiceBadge": "Self-service",
+    "addModal": {
+      "tabs": "Kind of app",
+      "tabStore": "App Store",
+      "tabInternal": "Internal app (IPA)",
+      "tabApk": "APK (bridge agent)"
+    },
+    "storeSearch": {
+      "label": "Search the App Store",
+      "placeholder": "Name, App Store id or bundle id",
+      "platform": "Platform",
+      "iphone": "iPhone",
+      "ipad": "iPad",
+      "minChars": "Type at least 2 characters.",
+      "searching": "Searching the App Store…",
+      "noResult": "No app found. Check the name or the id, or add the app by hand.",
+      "free": "Free",
+      "paid": "Paid",
+      "vppLicences": "{{count}} licence(s) available",
+      "inCatalog": "Already in the catalog",
+      "open": "Open",
+      "addThis": "Add",
+      "manual": "Add by hand (App Store id, identifier, name)",
+      "manualTitle": "Add by hand"
+    },
+    "internal": {
+      "dropHint": "Drop an IPA file here",
+      "choose": "Choose a file",
+      "limitHint": "Signed with an Enterprise or ad hoc profile; development builds are refused.",
+      "uploading": "Sending {{name}}…",
+      "version": "Version",
+      "minimumOs": "Minimum OS",
+      "size": "Size",
+      "team": "Team",
+      "profileKind": "Profile",
+      "enterprise": "Enterprise",
+      "adHoc": "Ad hoc · {{count}} device(s)",
+      "profileExpires": "Profile expires",
+      "certExpires": "Certificate expires",
+      "existingApp": "This app is already in the catalog: the file becomes a new version of it.",
+      "addVersion": "Add the version",
+      "created": "Internal app added to the catalog",
+      "versionAdded": "Version added"
+    },
+    "apk": {
+      "hint": "Pick a confirmed package of the APK store: it becomes a version of the app, installed by the bridge agent once published.",
+      "none": "No confirmed package in the APK store.",
+      "unconfirmed": "{{count}} package(s) to confirm on the page of the bridge agent",
+      "created": "APK app added to the catalog",
+      "uploaded": "APK added to the store",
+      "uploadTitle": "Send a new APK to the store",
+      "packageName": "Package name",
+      "versionCode": "versionCode",
+      "versionName": "versionName",
+      "upload": "Send"
+    },
+    "versions": {
+      "title": "Versions",
+      "add": "New version",
+      "none": "No version yet.",
+      "version": "Version",
+      "created": "Added",
+      "publish": "Publish",
+      "withdraw": "Withdraw",
+      "confirmPublish": "Publish the version {{version}}? The devices the app is assigned to receive it.",
+      "confirmWithdraw": "Withdraw the version {{version}}? It is no longer delivered; nothing is uninstalled.",
+      "pendingApproval": "A second approver must accept the publication: nothing is published yet.",
+      "published": "Version published",
+      "withdrawn": "Version withdrawn",
+      "minOs": "OS {{version}}+",
+      "profileUntil": "Profile until {{date}}",
+      "certUntil": "Certificate until {{date}}",
+      "state": {
+        "uploaded": "Uploaded",
+        "published": "Published",
+        "withdrawn": "Withdrawn"
+      }
+    },
+    "configSpec": {
+      "title": "AppConfig specification",
+      "badge": "AppConfig",
+      "import": "Import a file",
+      "replace": "Replace",
+      "imported": "Specification imported",
+      "importedWarnings": "Specification imported ({{count}} element(s) skipped)",
+      "confirmRemove": "Remove the AppConfig specification of this app? The configurations already assigned stay.",
+      "removed": "Specification removed",
+      "none": "No specification: the configuration of the app is typed as keys. Import the AppConfig file of the publisher to get a form.",
+      "summary": "{{fields}} field(s) in {{groups}} group(s), imported on {{date}}",
+      "required": "Required",
+      "present": "Imported",
+      "absent": "None",
+      "types": {
+        "string": "Text",
+        "integer": "Integer",
+        "real": "Number",
+        "boolean": "Boolean",
+        "date": "Date",
+        "data": "Data",
+        "stringArray": "Text list",
+        "integerArray": "Integer list",
+        "dict": "Dictionary"
+      }
+    },
+    "installMode": {
+      "title": "Installation",
+      "required": "Required",
+      "available": "Self-service",
+      "mixed": "Required on some targets, self-service on others"
+    },
+    "install": {
+      "title": "Installation",
+      "required": "Required",
+      "available": "Available in self-service",
+      "requiredHint": "Installed on every targeted device and kept there.",
+      "availableHint": "Offered to the devices: installed only when it is requested for the user. The user may delete it.",
+      "removableForced": "Always allowed for an app in self-service.",
+      "apkRequired": "An APK of the bridge agent is always installed on the targeted devices."
+    },
+    "configEditor": {
+      "title": "Managed configuration (optional, no secret)",
+      "mode": "View",
+      "modeForm": "Form",
+      "modeKeys": "Keys",
+      "modeJson": "Advanced JSON",
+      "importPlist": "Import a plist",
+      "imported": "{{count}} key(s) imported",
+      "suspectSecrets": "Left out, they look like secrets: {{keys}}",
+      "noSpec": "This app has no AppConfig specification: use the Keys view, or import one in the panel of the app.",
+      "openApp": "Open the app",
+      "otherKeys": "Other keys",
+      "useDefault": "Use the default value ({{value}})",
+      "unknownKeys": "Not in the specification (sent all the same): {{keys}}",
+      "hasErrors": "Some values do not follow the specification: the Form view shows them.",
+      "key": "Key",
+      "newKey": "New key",
+      "addKey": "Add",
+      "removeKey": "Remove the key",
+      "keyExists": "This key exists already.",
+      "noKeys": "No key yet.",
+      "types": {
+        "string": "String",
+        "integer": "Integer",
+        "real": "Real",
+        "boolean": "Boolean",
+        "date": "Date",
+        "data": "Data",
+        "array": "Array",
+        "dict": "Dictionary"
+      },
+      "issue": {
+        "required": "Required",
+        "type": "Wrong type",
+        "min": "Below the minimum",
+        "max": "Above the maximum",
+        "pattern": "Does not match the expected format",
+        "values": "Not one of the admitted values",
+        "unknown_key": "Not in the specification"
+      }
+    },
+    "selfService": {
+      "title": "Self-service",
+      "subtitle": "Apps offered to this device, installed on request.",
+      "install": "Install for the user",
+      "cancel": "Cancel",
+      "openPlay": "Open in Play",
+      "openPlayHint": "The user installs it from the Play Store of the device (managed Google Play).",
+      "requested": "Install requested for the user",
+      "cancelled": "Request cancelled",
+      "state": {
+        "offered": "Offered",
+        "requested": "Requested",
+        "installing": "Installing",
+        "installed": "Installed",
+        "failed": "Failed"
+      }
     }
   },
   "deviceRetirement": {
@@ -7562,7 +7813,8 @@
         "nextAttempt": "Next attempt",
         "attempts": "Failed {{count}}/{{max}}",
         "limitHint": "At most {{limit}} installations per tenant every 10 minutes and {{limit}} in progress at once; « Waiting for its turn » items are taken by a later pass.",
-        "rearm": "To try again now: install it by hand from the device page, or choose another package in the policy."
+        "rearm": "To try again now: install it by hand from the device page, or choose another package in the policy.",
+        "catalogApp": "App catalog"
       },
       "tenant": {
         "appsLimited": "The privacy profile of this tenant limits the apps inventory to the managed apps: an absent app proves nothing, so nothing is installed while it is set to « managed apps only ».",

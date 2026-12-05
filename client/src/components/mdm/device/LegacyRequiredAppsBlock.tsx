@@ -78,6 +78,9 @@ export function LegacyRequiredAppsBlock({ deviceId, refreshKey }: { deviceId: nu
             {i.policy && (
               <p className="text-[11px] text-text-muted">{t('legacyAgentPolicy.requiredApps.device.policy') || 'Policy'}: {`${i.policy.name} · v${i.policy.version}`}</p>
             )}
+            {!i.policy && i.app && (
+              <p className="text-[11px] text-text-muted">{t('legacyAgentPolicy.requiredApps.device.catalogApp') || 'App catalog'}: {i.app.name}</p>
+            )}
           </li>
         ))}
       </ul>

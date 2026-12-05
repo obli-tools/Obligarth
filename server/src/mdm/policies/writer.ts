@@ -4,6 +4,7 @@ import { writeArtifacts, type DeliveryContext } from './artifacts';
 import { evaluateDevices } from '../compliance/evaluate';
 import { requestComplianceEvaluation } from '../apple/requests';
 import type { ResolutionOutput, ResolvedSetting } from './resolver';
+import { requestsToWithdraw } from '../apps/selfServiceRules';
 
 // =============================================================================
 // The writer of a resolution (docs: modele-donnees-mdm §7.10, step 1): the
@@ -15,7 +16,10 @@ import type { ResolutionOutput, ResolvedSetting } from './resolver';
 // providers of the channels compile the artifacts, writes their desired state
 // per device and the aggregate configuration state, and requests their
 // delivery (steps 2 to 6: the common store, policies/artifacts.ts, lot AN-P);
-// the compliance of the devices that changed follows.
+// the compliance of the devices that changed follows. The self-service
+// requests of the devices written whose app no longer applies to them (the
+// assignment 'available' went away: P0-7 D4) are withdrawn; the app they
+// installed is removed by the artifacts like a required one.
 // Concurrent writers of a device (a resolution of the tenant and one of the
 // device) are serialised by a transaction lock per device, taken in ascending
 // order before reading what is stored.
@@ -144,6 +148,7 @@ export async function writeResolution(trx: Knex.Transaction, tenantId: number, o
   }
   summary.upserted = upserts.length;
   summary.deleted = deletes.length;
+  await withdrawSelfServiceRequests(trx, tenantId, out);
   summary.changedDeviceIds = [...changed].sort((a, b) => a - b);
   if (delivery) {
     // Each channel compiles the settings it claims (the android:* keys are the channel amapi's: its own policy per
@@ -155,4 +160,25 @@ export async function writeResolution(trx: Knex.Transaction, tenantId: number, o
     else if (touched.length > 0) await requestComplianceEvaluation(trx, tenantId, touched);
   }
   return summary;
+}
+
+/**
+ * The active self-service requests (app_install_requests, P0-7 T4) of the devices of the output whose app has no
+ * effective row on the device any more: 'withdrawn' (D4). A request whose assignment became 'required' keeps its row,
+ * and stays active without effect. The resolution that wrote this output read the requests already: what the app
+ * installed is removed by the artifacts (RemoveApplication), as for a required app (impact preview, DM23).
+ */
+export async function withdrawSelfServiceRequests(trx: Knex.Transaction, tenantId: number, out: ResolutionOutput): Promise<number> {
+  const ids = out.devices.map((d) => d.deviceId);
+  if (!ids.length) return 0;
+  const active = await trx('app_install_requests').where({ tenant_id: tenantId, state: 'active' }).whereIn('device_id', ids)
+    .select('id', 'device_id', 'app_tenant_id', 'app_id') as Array<{ id: number; device_id: number; app_tenant_id: number; app_id: number }>;
+  if (!active.length) return 0;
+  const gone = requestsToWithdraw(out.devices, active.map((r) => ({
+    id: Number(r.id), deviceId: Number(r.device_id), appTenantId: Number(r.app_tenant_id), appId: Number(r.app_id),
+  })));
+  if (!gone.length) return 0;
+  await trx('app_install_requests').where({ tenant_id: tenantId, state: 'active' }).whereIn('id', gone.map((r) => r.id))
+    .update({ state: 'withdrawn', state_at: new Date() });
+  return gone.length;
 }

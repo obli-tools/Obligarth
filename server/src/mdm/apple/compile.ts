@@ -44,11 +44,22 @@ import type { AppleCatalogView } from './catalog';
 // licence's kind, IncludeInBackup, Attributes); the device's ownership and mode
 // decide the licence (device or user), Removable (always true on a personal
 // device) and the takeover (never in User Enrollment).
+// An internal app (kind 'enterprise', P0-7 T6, §4.3, D13) is always the command:
+// { Identifier, ManifestRef: '<app uuid>:<sha256 of the version>', ManagementFlags,
+// Attributes, Configuration? }, without iTunesStoreID, PurchaseMethod nor licence
+// (the licence gate lets a ManifestRef through); the rendering of each device puts
+// the signed URL of its manifest in place of ManifestRef (render.ts, reconcile.ts),
+// so the artifact has variables (rendered per device). Its hash covers the file:
+// a new version published is a new artifact, installed again.
 // Pure: no database, no logger; the unit tests load it.
 // =============================================================================
 
-/** Bumped when the form of the compiled bodies changes: every tenant is then resolved again (catalogRelease.ts). */
-export const COMPILER_VERSION = 2;
+/**
+ * Bumped when the form of the compiled bodies changes: every tenant is then resolved again (catalogRelease.ts).
+ * 3 (P0-7 T6): the internal apps (ManifestRef). The bodies of the App Store apps, and of everything else, are the same
+ * as with 2: the resolution this asks for delivers nothing again.
+ */
+export const COMPILER_VERSION = 3;
 
 export interface CompiledArtifact {
   artifactKey: string;
@@ -218,12 +229,35 @@ export function compileApp(s: ResolvedSetting, options: CompileOptions): Compile
   // an app without it stays the same.
   const vpnUuid = typeof o.vpnUuid === 'string' && o.vpnUuid ? o.vpnUuid : null;
   const storeId = s.app?.storeId ?? null;
+  const enterprise = s.app?.kind === 'enterprise';
   const problems: string[] = [];
-  if (!storeId || !/^[0-9]{1,20}$/.test(storeId)) problems.push('compile:store_id');
+  if (!enterprise && (!storeId || !/^[0-9]{1,20}$/.test(storeId))) problems.push('compile:store_id');
   if (config && secretRefsOf(config).size > 0) problems.push('compile:secret_in_app_config');
   const license = personal ? 'user' : 'device';
   let body: Record<string, JsonValue>;
   let artifactType: string;
+  if (enterprise) {
+    // An internal app (P0-7 T6, D13): the command only, its manifest named by the app and the file of the version.
+    if (channel !== 'app') return null;
+    artifactType = APP_ARTIFACT_TYPE;
+    const version = s.app?.version ?? null;
+    const appUuid = String(s.app?.appUuid ?? '').toLowerCase();
+    if (!version || !/^[0-9a-f]{64}$/.test(version.sha256) || !/^[0-9a-f-]{36}$/.test(appUuid)) problems.push('compile:app_version');
+    body = {
+      Identifier: appId, ManifestRef: `${appUuid}:${version?.sha256 ?? ''}`,
+      ManagementFlags: (removeOnUnenroll ? 1 : 0) | (preventBackup ? 4 : 0), Attributes: { Removable: removable, ...(vpnUuid ? { VPNUUID: vpnUuid } : {}) },
+      ...(config ? { Configuration: config } : {}),
+    };
+    if (!identifierFits('app', identifier) || identifier !== appId) problems.push('compile:identifier');
+    let hash: string;
+    try {
+      hash = artifactHash({ channel, artifactType, identifier, body, encrypt: false });
+    } catch {
+      return null;
+    }
+    // hasVariables: the URL of the manifest is rendered per device (signed for it).
+    return { artifactKey, channel, artifactType, identifier, body, hash, secretRefs: [], encrypt: false, hasVariables: true, sources: [s.settingKey], problems };
+  }
   if (channel === 'app') {
     artifactType = APP_ARTIFACT_TYPE;
     body = {

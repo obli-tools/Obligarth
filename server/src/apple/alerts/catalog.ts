@@ -71,6 +71,10 @@ export const APPLE_ALERTS = {
   'vpp.operation_failed': { scope: 'tenant', severity: 'warning', title: 'Apps and Books operations failed', message: '{count} licence operation(s) failed.' },
   'vpp.notification_auth_failed': { scope: 'tenant', severity: 'warning', title: 'Apps and Books notifications refused', message: '{count} notification(s) presented a wrong secret.' },
   'vpp.platforms_kept': { scope: 'tenant', severity: 'warning', title: 'App platforms not updated', message: 'The content token {label} lists other platforms for {count} assigned app(s): their platforms are kept until their assignments are removed.' },
+  // ── Internal apps (P0-7 T6): the signature of the published version (the provisioning profile or its certificate,
+  //    whichever ends first), at 30 days, then critical at 7 days; expired: the app no longer opens on the devices.
+  'apps.internal_profile_expiring': { scope: 'tenant', severity: 'warning', title: 'Internal app signature expiring', message: 'The signature of the internal app {appName} (version {version}) expires in {daysLeft} day(s) ({notAfter}): publish a version signed again.' },
+  'apps.internal_profile_expired': { scope: 'tenant', severity: 'critical', title: 'Internal app signature expired', message: 'The signature of the internal app {appName} (version {version}) expired on {notAfter}: the app no longer opens on the devices. Publish a version signed again.' },
   // ── Deadlines (INT-05) ────────────────────────────────────────────────────
   'deadline.apns_certificate': { scope: 'tenant', severity: 'warning', title: 'Push certificate expiring', message: '{label} expires in {daysLeft} day(s) ({notAfter}).' },
   'deadline.ade_token': { scope: 'tenant', severity: 'warning', title: 'ADE token expiring', message: '{label} expires in {daysLeft} day(s) ({notAfter}).' },

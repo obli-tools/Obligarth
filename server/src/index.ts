@@ -221,6 +221,10 @@ async function main() {
   // Create Express app and HTTP server
   const app = createApp();
   const server = http.createServer(app);
+  // P0-7: an internal app upload (IPA up to 2 GiB, POST /api/mdm/apps/internal/upload) can take longer than Node's
+  // default 300 s request timeout; 3600 s matches the proxy's (client/nginx.conf). headersTimeout keeps its default:
+  // a client still has to send its headers quickly, only a slow body is tolerated for longer.
+  server.requestTimeout = 3_600_000;
 
   // Attach Socket.io — this registers its own 'upgrade' listener on `server`
   const io = createSocketServer(server);

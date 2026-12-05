@@ -3,8 +3,8 @@ import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import toast from 'react-hot-toast';
-import { Building2, FolderOpen, FolderSearch, Minus, Pencil, Plus, Smartphone, Trash2 } from 'lucide-react';
-import type { AndroidAppDetail, AppleAppOptions, Assignment, AssignmentWarning, AssignmentChange, AssignmentMode, AssignmentTargetScope, DeviceSummary, JsonValue, Policy, SubmitOutcome } from '@obligarth/shared';
+import { Building2, Check, FolderOpen, FolderSearch, Minus, Pencil, Plus, Smartphone, Trash2 } from 'lucide-react';
+import type { AndroidAppDetail, AppConfigIssue, AppInstallMode, AppleAppOptions, Assignment, AssignmentWarning, AssignmentChange, AssignmentMode, AssignmentTargetScope, DeviceSummary, JsonValue, Policy, SubmitOutcome } from '@obligarth/shared';
 import { APPLE_APP_OPTION_DEFAULTS, ASSIGNMENT_PRIORITY } from '@obligarth/shared';
 import { mdmApi } from '@/api/mdm.api';
 import { isStepUpHandled } from '@/api/client';
@@ -13,10 +13,11 @@ import { Button } from '@/components/common/Button';
 import { GroupTreePicker } from '@/components/devices/GroupTreePicker';
 import { ImpactConfirmDialog } from '@/components/mdm/ImpactPreview';
 import { anonymize } from '@/utils/anonymize';
-import { apiErrorMessage, trCode } from '@/utils/apiError';
+import { apiErrorBody, apiErrorCode, apiErrorMessage, trCode } from '@/utils/apiError';
 import { androidApi } from '@/api/android.api';
 import { AndroidAppOptionsFields, AndroidOptionIssues, draftOf, optionsOf, type AndroidOptionsDraft } from '@/components/android/AndroidAppOptions';
-import { SuggestInput } from '@/components/forms';
+import { SuggestInput, chipCls } from '@/components/forms';
+import { AppConfigEditor } from '@/components/mdm/apps/AppConfigEditor';
 import { useVpnUuidOptions } from '@/components/apple/suggestionSources';
 
 // Assignments of the policies (modele-donnees-mdm §7.5): a policy applies to the whole tenant, to a group (and its
@@ -27,32 +28,63 @@ import { useVpnUuidOptions } from '@/components/apple/suggestionSources';
 // carries its Android options (AndroidAppOptionsFields), checked by the server before the preview, and editable on an
 // existing assignment (op update, through the same preview and guard).
 
-export type AssignableResource = { id: number; tenantId: number; name: string; type?: 'policy' | 'app'; android?: AndroidAppDetail };
+export type AssignableResource = {
+  id: number; tenantId: number; name: string; type?: 'policy' | 'app'; android?: AndroidAppDetail;
+  /** A catalog app (P0-7): its kind ('enterprise', 'apk'…) and whether a version of an internal app is published. */
+  app?: { kind: string; hasPublishedVersion: boolean };
+};
 
-/** The options of an app assignment (AppleAppOptions), edited in place. */
-export function AppOptionsFields({ value, onChange, configText, onConfigText }: {
-  value: AppleAppOptions; onChange: (v: AppleAppOptions) => void; configText: string; onConfigText: (s: string) => void;
+/** The options of an app assignment (AppleAppOptions), edited in place: the install mode (P0-7: required, or
+ *  available in self-service, D3: removable forced, no takeover), the flags, the per-app VPN and the managed
+ *  configuration (AppConfigEditor: form from the app's specification, typed keys, JSON, plist import). */
+export function AppOptionsFields({ value, onChange, appId, serverIssues }: {
+  value: AppleAppOptions; onChange: (v: AppleAppOptions) => void; appId?: number; serverIssues?: AppConfigIssue[];
 }) {
   const { t } = useTranslation();
-  const box = (key: 'removable' | 'removeOnUnenroll' | 'preventBackup' | 'takeOver', label: string, hint: string) => (
-    <label className="flex items-start gap-2">
-      <input type="checkbox" className="mt-1" checked={value[key]} onChange={(e) => onChange({ ...value, [key]: e.target.checked })} />
-      <span><span className="text-text-primary">{label}</span><span className="block text-[11px] text-text-muted">{hint}</span></span>
-    </label>
-  );
+  const available = value.install === 'available';
+  const box = (key: 'removable' | 'removeOnUnenroll' | 'preventBackup' | 'takeOver', label: string, hint: string, locked = false) => {
+    const checked = locked || value[key];
+    return (
+      <button type="button" role="checkbox" aria-checked={checked} disabled={locked} data-testid={`app-option-${key}`}
+        onClick={() => onChange({ ...value, [key]: !value[key] })}
+        className="flex w-full items-start gap-2 rounded px-1 py-1 text-left hover:bg-bg-hover/40 disabled:cursor-not-allowed disabled:opacity-60">
+        <span className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border ${checked ? 'border-accent bg-accent text-white' : 'border-border'}`}>
+          {checked && <Check className="h-3 w-3" />}
+        </span>
+        <span><span className="text-text-primary">{label}</span><span className="block text-[11px] text-text-muted">{hint}</span></span>
+      </button>
+    );
+  };
+  const setInstall = (install: AppInstallMode) => onChange(install === 'available'
+    ? { ...value, install, removable: true, takeOver: false }
+    : { ...value, install });
   return (
     <div className="space-y-2 rounded border border-border p-2">
       <p className="text-xs font-semibold text-text-secondary">{t('apps.options.title') || 'Options of the app'}</p>
-      {box('removable', t('apps.options.removable') || 'The user may delete the app', t('apps.options.removableHint') || 'Always allowed on a personal device.')}
+      <div className="space-y-1">
+        <span className="text-xs text-text-muted">{t('apps.install.title') || 'Installation'}</span>
+        <div role="radiogroup" aria-label={t('apps.install.title') || 'Installation'} className="flex flex-wrap gap-1.5" data-testid="app-install-mode">
+          {(['required', 'available'] as const).map((m) => (
+            <button key={m} type="button" role="radio" aria-checked={value.install === m} className={chipCls(value.install === m)} onClick={() => setInstall(m)}>
+              {m === 'required' ? (t('apps.install.required') || 'Required') : (t('apps.install.available') || 'Available in self-service')}
+            </button>
+          ))}
+        </div>
+        <p className="text-[11px] text-text-muted">
+          {available
+            ? (t('apps.install.availableHint') || 'Offered to the devices: installed only when it is requested for the user. The user may delete it.')
+            : (t('apps.install.requiredHint') || 'Installed on every targeted device and kept there.')}
+        </p>
+      </div>
+      {box('removable', t('apps.options.removable') || 'The user may delete the app', available
+        ? (t('apps.install.removableForced') || 'Always allowed for an app in self-service.')
+        : (t('apps.options.removableHint') || 'Always allowed on a personal device.'), available)}
       {box('removeOnUnenroll', t('apps.options.removeOnUnenroll') || 'Removed with the management', t('apps.options.removeOnUnenrollHint') || 'The app leaves the device when it leaves management.')}
       {box('preventBackup', t('apps.options.preventBackup') || 'No backup of its data', t('apps.options.preventBackupHint') || 'The data of the app are not saved in the backups of the device.')}
-      {box('takeOver', t('apps.options.takeOver') || 'Take over the app if the user installed it', t('apps.options.takeOverHint') || 'Never on a personal device enrolled with User Enrollment.')}
+      {!available && box('takeOver', t('apps.options.takeOver') || 'Take over the app if the user installed it', t('apps.options.takeOverHint') || 'Never on a personal device enrolled with User Enrollment.')}
       <VpnUuidOption value={value} onChange={onChange} />
-      <label className="block">
-        <span className="text-xs text-text-muted">{t('apps.options.config') || 'Managed configuration (JSON, optional, no secret)'}</span>
-        <textarea value={configText} onChange={(e) => onConfigText(e.target.value)} spellCheck={false}
-          className="mt-1 w-full h-24 rounded border border-border bg-bg-secondary px-2 py-1.5 font-mono text-xs text-text-primary" placeholder='{"ServerURL": "https://example.net"}' />
-      </label>
+      <AppConfigEditor appId={appId} value={value.config} serverIssues={serverIssues}
+        onChange={(config) => { const { config: _drop, ...rest } = value; onChange(config ? { ...rest, config } : rest); }} />
     </div>
   );
 }
@@ -112,6 +144,10 @@ export function announceSubmitOutcome(t: TFunction, outcome: SubmitOutcome): voi
   // Non-blocking warnings of a change of assignments (lot P0-2, tranche T7).
   if (outcome.outcome !== 'published' && outcome.warnings?.includes('vpnUuidUnknown')) {
     toast(t('apps.options.vpnUuidUnknown') || 'No App-Layer VPN of this tenant carries this VPNUUID: the app gets no VPN until a policy defines it.', { duration: 7000 });
+  }
+  // P0-7 T7: keys the app's AppConfig specification does not know (sent all the same).
+  if (outcome.outcome !== 'published' && outcome.warnings?.includes('appConfigUnknownKey')) {
+    toast(t('apps.options.appConfigUnknownKey') || 'Some keys of the configuration are not in the AppConfig specification of the app: they are sent all the same.', { duration: 7000 });
   }
 }
 
@@ -201,8 +237,12 @@ export function AssignmentCreateDialog({ open, onClose, resource, targets, onDon
   const [appOptions, setAppOptions] = useState<AppleAppOptions>({ ...APPLE_APP_OPTION_DEFAULTS });
   /** The non-blocking warnings of the preview (vpnUuidUnknown). */
   const [previewWarnings, setPreviewWarnings] = useState<AssignmentWarning[]>([]);
-  const [configText, setConfigText] = useState('');
+  /** The issues per key of a 422 appConfigInvalid (preview or write). */
+  const [configIssues, setConfigIssues] = useState<AppConfigIssue[]>([]);
   const isApp = resource?.type === 'app';
+  const apk = isApp && resource?.app?.kind === 'apk';
+  const internal = isApp && (resource?.app?.kind === 'enterprise' || apk);
+  const noVersion = internal && resource?.app?.hasPublishedVersion === false;
   const android = isApp ? resource?.android : undefined;
   const [androidDraft, setAndroidDraft] = useState<AndroidOptionsDraft>(() => draftOf(initialAndroidOptions));
   const [androidIssues, setAndroidIssues] = useState<Array<{ path: string; code: string }>>([]);
@@ -215,7 +255,7 @@ export function AssignmentCreateDialog({ open, onClose, resource, targets, onDon
   useEffect(() => {
     if (!open) { setAndroidDraft(draftOf(undefined)); setAndroidIssues([]); return; }
     setPolicyId(''); setScope('group'); setGroupId(null); setDevice(null); setMode('include');
-    setPriority(ASSIGNMENT_PRIORITY.default); setPreviewing(false); setAppOptions({ ...APPLE_APP_OPTION_DEFAULTS }); setConfigText('');
+    setPriority(ASSIGNMENT_PRIORITY.default); setPreviewing(false); setAppOptions({ ...APPLE_APP_OPTION_DEFAULTS }); setConfigIssues([]);
     setAndroidDraft(draftOf(initialAndroidOptions)); setAndroidIssues([]);
     if (!resourceKey) mdmApi.listPolicies({ state: 'published' }).then(setPolicies).catch(() => setPolicies([]));
   }, [open, resourceKey, initialAndroidOptions]);
@@ -230,16 +270,16 @@ export function AssignmentCreateDialog({ open, onClose, resource, targets, onDon
     if (scope === 'group') return groupId ? [{ scope, id: groupId }] : [];
     return device ? [{ scope, id: device.id, name: device.label }] : [];
   }, [targets, scope, groupId, device]);
-  const config = isApp && !android ? parseAppConfig(configText) : null;
   const androidOut = android ? optionsOf(androidDraft, android) : null;
   // An exclusion of the whole tenant is refused by the model (assignments_no_tenant_exclude).
   const invalid = !chosen || chosenTargets.length === 0 || (mode === 'exclude' && chosenTargets.some((x) => x.scope === 'tenant'))
     || !Number.isInteger(priority) || priority < ASSIGNMENT_PRIORITY.min || priority > ASSIGNMENT_PRIORITY.max
-    || (isApp && mode === 'include' && config === undefined)
+    || (isApp && mode === 'include' && noVersion)
     || (!!androidOut && mode === 'include' && androidOut.errors.length > 0);
   const options = !isApp || mode !== 'include' ? undefined
     : androidOut ? androidOut.options
-      : { ...appOptions, ...(config ? { config } : {}) } as unknown as Record<string, JsonValue>;
+      : apk ? { install: 'required' } as Record<string, JsonValue>
+        : appOptions as unknown as Record<string, JsonValue>;
   // An Android app: the server checks the options against the app's schema first (paths and codes, nothing stored).
   const toPreview = async () => {
     if (!android || mode !== 'include' || !options) { setPreviewing(true); return; }
@@ -315,13 +355,16 @@ export function AssignmentCreateDialog({ open, onClose, resource, targets, onDon
           )}
 
           <div className="flex gap-3">
-            <label className="block flex-1">
+            <div className="flex-1">
               <span className="text-xs text-text-muted">{t('mdm.assignments.mode') || 'Mode'}</span>
-              <select value={mode} onChange={(e) => setMode(e.target.value as AssignmentMode)} className={field}>
-                <option value="include">{t('mdm.assignments.include') || 'Include'}</option>
-                <option value="exclude">{t('mdm.assignments.exclude') || 'Exclude'}</option>
-              </select>
-            </label>
+              <div role="radiogroup" aria-label={t('mdm.assignments.mode') || 'Mode'} className="mt-1 flex flex-wrap gap-1.5">
+                {(['include', 'exclude'] as const).map((m) => (
+                  <button key={m} type="button" role="radio" aria-checked={mode === m} onClick={() => setMode(m)} className={chipCls(mode === m)}>
+                    {m === 'include' ? (t('mdm.assignments.include') || 'Include') : (t('mdm.assignments.exclude') || 'Exclude')}
+                  </button>
+                ))}
+              </div>
+            </div>
             <label className="block w-32">
               <span className="text-xs text-text-muted">{t('mdm.assignments.priority') || 'Priority'}</span>
               <input type="number" min={ASSIGNMENT_PRIORITY.min} max={ASSIGNMENT_PRIORITY.max} value={priority}
@@ -336,11 +379,14 @@ export function AssignmentCreateDialog({ open, onClose, resource, targets, onDon
               <AndroidOptionIssues issues={androidIssues} />
             </>
           )}
-          {isApp && !android && mode === 'include' && (
-            <>
-              <AppOptionsFields value={appOptions} onChange={setAppOptions} configText={configText} onConfigText={setConfigText} />
-              {config === undefined && <p className="text-xs text-red-400">{t('apps.options.configInvalid') || 'The managed configuration must be a JSON object.'}</p>}
-            </>
+          {isApp && noVersion && (
+            <p className="text-xs text-red-400" data-testid="app-no-published-version">{t('errors.appNoPublishedVersion') || 'Publish a version of this internal app before assigning it'}</p>
+          )}
+          {isApp && apk && !noVersion && mode === 'include' && (
+            <p className="text-xs text-text-muted">{t('apps.install.apkRequired') || 'An APK of the bridge agent is always installed on the targeted devices.'}</p>
+          )}
+          {isApp && !android && !apk && mode === 'include' && (
+            <AppOptionsFields value={appOptions} onChange={(v) => { setAppOptions(v); setConfigIssues([]); }} appId={resource?.id} serverIssues={configIssues} />
           )}
           {mode === 'exclude' && chosenTargets.some((x) => x.scope === 'tenant') && (
             <p className="text-xs text-red-400">{t('mdm.assignments.noTenantExclude') || 'A policy cannot be excluded from the whole tenant: remove its assignment instead.'}</p>
@@ -351,11 +397,16 @@ export function AssignmentCreateDialog({ open, onClose, resource, targets, onDon
         open={open && previewing}
         onClose={() => setPreviewing(false)}
         title={t('mdm.assignments.previewTitle') || 'Impact of the assignment'}
-        notice={previewWarnings.includes('vpnUuidUnknown') ? <div className="mb-3"><VpnUuidUnknownNotice /></div> : undefined}
+        notice={previewWarnings.length > 0 ? (
+          <div className="mb-3 space-y-1">
+            {previewWarnings.includes('vpnUuidUnknown') && <VpnUuidUnknownNotice />}
+            {previewWarnings.includes('appConfigUnknownKey') && <AppConfigUnknownKeyNotice />}
+          </div>
+        ) : undefined}
         load={() => mdmApi.previewAssignmentsOutcome(changes).then((o) => {
           setPreviewWarnings(o.outcome === 'published' ? [] : o.warnings ?? []);
           return o.impact;
-        })}
+        }).catch((err) => { if (configIssuesOf(err, setConfigIssues)) setPreviewing(false); throw err; })}
         apply={async () => {
           try {
             const outcome = await mdmApi.changeAssignments(changes);
@@ -363,12 +414,31 @@ export function AssignmentCreateDialog({ open, onClose, resource, targets, onDon
             onDone?.(outcome);
             onClose();
           } catch (err) {
+            if (configIssuesOf(err, setConfigIssues)) setPreviewing(false);
             if (!isStepUpHandled(err)) toast.error(apiErrorMessage(err), { duration: 7000 });
             throw err;
           }
         }}
       />
     </>
+  );
+}
+
+/** A 422 appConfigInvalid: its issues per key (details.issues) given to the editor; true when it was one. */
+function configIssuesOf(err: unknown, set: (i: AppConfigIssue[]) => void): boolean {
+  if (apiErrorCode(err) !== 'appConfigInvalid') return false;
+  const details = apiErrorBody(err)?.details as { issues?: AppConfigIssue[] } | undefined;
+  set(Array.isArray(details?.issues) ? details!.issues! : []);
+  return true;
+}
+
+/** The warning of keys the app's AppConfig specification does not know (appConfigUnknownKey): sent all the same. */
+function AppConfigUnknownKeyNotice() {
+  const { t } = useTranslation();
+  return (
+    <p className="rounded bg-amber-400/10 px-2 py-1 text-[11px] text-amber-400" data-testid="app-config-unknown-notice">
+      {t('apps.options.appConfigUnknownKey') || 'Some keys of the configuration are not in the AppConfig specification of the app: they are sent all the same.'}
+    </p>
   );
 }
 
@@ -478,7 +548,7 @@ export function AssignmentsPanel({ resource, target, canManage, onChanged }: {
       <AssignmentCreateDialog
         open={adding}
         onClose={() => setAdding(false)}
-        resource={resource ? { id: resource.id, tenantId: resource.tenantId, name: resource.name, type: resource.type, android: resource.android } : undefined}
+        resource={resource ? { id: resource.id, tenantId: resource.tenantId, name: resource.name, type: resource.type, android: resource.android, app: resource.app } : undefined}
         targets={target ? [target] : undefined}
         onDone={() => { load(); onChanged?.(); }}
       />

@@ -8,7 +8,8 @@ import {
   REMOVED, hashOf, isCompileError, loadRenderContext, lockDeviceRows, reasonsOf, rollupConfigState, storedArtifactOf, type ArtifactRow,
 } from './artifacts';
 import { parseProfileRef, profileRefOf } from './profileSource';
-import { profileUuid, renderBody, settingsItem } from './render';
+import { manifestRefOf, profileUuid, renderBody, settingsItem, withManifestUrl } from './render';
+import { internalVersionOf, manifestUrlFor, type InternalVersion } from '../apps/internal/download';
 import { requestArtifactReconcile, requestComplianceEvaluation } from './requests';
 import { RenderError } from './variables';
 
@@ -43,7 +44,11 @@ import { RenderError } from './variables';
 // '<artifact key>@<hash>', iTunesStoreID, PurchaseMethod 1) once the licence is
 // associated (an artifact 'pending' with license_pending waits); acknowledged,
 // the artifact stays 'delivering' (awaiting_inventory) until the inventory shows
-// the app managed (ManagedApplicationList, asked here; mdm/apps/delivery.ts);
+// the app managed (ManagedApplicationList, asked here; mdm/apps/delivery.ts).
+// An internal app (P0-7 T6): InstallApplication with the manifestURL signed for
+// the device (apps/internal/download.ts) in place of the ManifestRef of its body;
+// its version withdrawn, the artifact waits 'pending' (version_withdrawn): no
+// command, nothing uninstalled, the devices that hold it stay 'applied';
 // removal: RemoveApplication, then the licence is given back (the hook of the
 // delivery of the apps).
 // =============================================================================
@@ -55,12 +60,22 @@ const POLICY_REQUEST_TYPES = ['InstallProfile', 'RemoveProfile', 'Settings', 'In
 export const LICENSE_PENDING = 'license_pending';
 /** An app acknowledged by the device, not yet seen managed by its inventory. */
 export const AWAITING_INVENTORY = 'awaiting_inventory';
+/** An internal app whose version was withdrawn (P0-7 T6): nothing is sent, nothing uninstalled, until a version is
+ *  published again. */
+export const VERSION_WITHDRAWN = 'version_withdrawn';
+/** An internal app whose signed URL cannot be made (no public address of the device surface, no key of the tenant). */
+export const DOWNLOAD_URL_UNAVAILABLE = 'download_url_unavailable';
 /** One ManagedApplicationList per device and per window after an installation of an app. */
 const APP_LIST_WINDOW_MS = 10 * 60_000;
 /** What the delivery of the apps does once an app left a device (its licence given back). */
 export type AppRemovedHook = (trx: Knex.Transaction, tenantId: number, deviceId: number, identifier: string) => Promise<void>;
 let appRemovedHook: AppRemovedHook | null = null;
 export function registerAppRemovedHook(fn: AppRemovedHook): void { appRemovedHook = fn; }
+/** The hook, for an app that left a device without a RemoveApplication (the self-service closure removed_by_user of
+ *  the delivery of the apps, P0-7 T4): its licence goes back as after a removal acknowledged. */
+export async function runAppRemovedHook(trx: Knex.Transaction, tenantId: number, deviceId: number, identifier: string): Promise<void> {
+  if (appRemovedHook) await appRemovedHook(trx, tenantId, deviceId, identifier);
+}
 const OPEN_STATES = ['pending', 'queued', 'sent', 'notnow'];
 /** Attempts per desired version, then an intervention is needed (section 7.10). */
 export const MAX_ATTEMPTS = 3;
@@ -228,11 +243,18 @@ async function settle(trx: Knex.Transaction, row: ArtifactRow, cmd: LinkedComman
   return { changed: true, retry: cmd.state === 'expired', installed: false };
 }
 
-/** The parameters of the command InstallApplication of an app's rendered body (compile.ts, compileApp). */
+/** The parameters of the command InstallApplication of an app's rendered body (compile.ts, compileApp). An internal
+ *  app's (P0-7 T6): its manifestURL (withManifestUrl, render.ts), never an iTunesStoreID nor a purchase method. */
 export function installApplicationParams(b: Record<string, JsonValue>, policyRef: string): Record<string, unknown> {
   const flags = typeof b.ManagementFlags === 'number' ? b.ManagementFlags & 5 : 1;
   const attributes = b.Attributes && typeof b.Attributes === 'object' && !Array.isArray(b.Attributes) ? b.Attributes : undefined;
   const configuration = b.Configuration && typeof b.Configuration === 'object' && !Array.isArray(b.Configuration) ? b.Configuration : undefined;
+  if (typeof b.manifestURL === 'string') {
+    return {
+      manifestURL: b.manifestURL, managementFlags: flags,
+      ...(attributes ? { attributes } : {}), ...(configuration ? { configuration } : {}), policyRef,
+    };
+  }
   return {
     iTunesStoreID: typeof b.iTunesStoreID === 'number' ? b.iTunesStoreID : 0, managementFlags: flags, purchaseMethod: 1,
     ...(attributes ? { attributes } : {}), ...(configuration ? { configuration } : {}),
@@ -405,6 +427,24 @@ async function install(x: Run, row: ArtifactRow): Promise<void> {
   // An app waits for its licence (the gate of the delivery of the apps lifts the reason and asks for a run).
   if (row.channel === 'app' && reasonsOf(row).includes(LICENSE_PENDING)) return;
   const desired = hashOf(row.desired_hash) as string;
+  // An internal app (P0-7 T6): its version withdrawn (or gone), nothing is sent and nothing uninstalled; the artifact
+  // waits (version_withdrawn) for a version published again (versions.ts asks for a run then).
+  let internal: InternalVersion | null = null;
+  if (row.channel === 'app') {
+    const m = await x.trx('mdm_artifacts').where({ tenant_id: x.tenantId, hash: desired }).first(x.trx.raw("body->>'ManifestRef' AS manifest_ref")) as
+      { manifest_ref: string | null } | undefined;
+    if (m?.manifest_ref) {
+      const ref = manifestRefOf({ ManifestRef: m.manifest_ref });
+      internal = ref ? await internalVersionOf(x.trx, x.tenantId, ref) : null;
+      if (!internal || internal.state === 'withdrawn') {
+        if (row.state !== 'pending' || reasonsOf(row).join('|') !== VERSION_WITHDRAWN) {
+          await setRow(x, row, { state: 'pending', state_reasons: JSON.stringify([VERSION_WITHDRAWN]) });
+        }
+        x.out.waiting++;
+        return;
+      }
+    }
+  }
   const ref = profileRefOf(row.artifact_key, desired);
   const adopted = await openDelivery(x, row, ref);
   if (adopted) {
@@ -433,6 +473,18 @@ async function install(x: Run, row: ArtifactRow): Promise<void> {
       const vars = body.has_variables ? (await loadRenderContext(x.trx, x.tenantId, x.deviceId))?.vars : {};
       if (!vars) return;
       rendered = renderBody(storedArtifactOf(body), vars);
+      if (internal) {
+        // The URL of the manifest, signed for this device (15 days): it goes to the command only.
+        const url = await manifestUrlFor(x.trx, x.tenantId, x.deviceId, internal.uuid);
+        if (!url) {
+          if (row.state !== 'pending' || reasonsOf(row).join('|') !== DOWNLOAD_URL_UNAVAILABLE) {
+            await setRow(x, row, { state: 'pending', state_reasons: JSON.stringify([DOWNLOAD_URL_UNAVAILABLE]) });
+          }
+          x.out.waiting++;
+          return;
+        }
+        rendered = withManifestUrl(rendered, url);
+      }
     } catch (err) {
       if (!(err instanceof RenderError)) throw err;
       await setRow(x, row, { state: 'error', state_reasons: JSON.stringify([`render:${err.code}`]) });
@@ -638,6 +690,8 @@ export async function stuckDevices(q: Knex | Knex.Transaction, tenantId: number,
     .whereIn('state', ['pending', 'error', 'removing', 'delivering']).whereRaw("state_at < now() - interval '1 hour'")
     // An app waiting for its licence is the licence gate's (the synchronisation of Apps and Books looks again).
     .whereRaw("NOT (channel = 'app' AND state = 'pending' AND jsonb_exists(state_reasons, 'license_pending'))")
+    // An internal app whose version is withdrawn waits for a publication (which asks for its run), not for the sweep.
+    .whereRaw("NOT (channel = 'app' AND state = 'pending' AND jsonb_exists(state_reasons, 'version_withdrawn'))")
     .whereRaw(`NOT (state = 'error' AND desired_hash IS NOT NULL
                     AND (state_reasons->>0 = 'attempts_exhausted' OR state_reasons->>0 LIKE 'compile:%' OR state_reasons->>0 LIKE 'render:%'))`)
     .where('device_id', '>', after)

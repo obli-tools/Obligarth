@@ -31,6 +31,9 @@ const UNAVAILABLE_FALLBACK: Record<UnavailableReason, string> = {
   asset_not_supported: 'Needs an asset the device cannot receive yet',
   variable_unresolved: 'A variable has no value for this device',
   license_unavailable: 'No license available',
+  self_service_offered: 'Offered in self-service: installed on request',
+  device_not_provisioned: 'The provisioning profile of the app does not list this device',
+  channel_unsupported: 'The management channel of the device cannot deliver it',
 };
 export const unavailableLabel = (t: TFunction, r: UnavailableReason | string): string =>
   t(`mdm.unavailable.${r}`) || UNAVAILABLE_FALLBACK[r as UnavailableReason] || r;

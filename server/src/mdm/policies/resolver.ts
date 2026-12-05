@@ -5,7 +5,7 @@ import {
   type SettingKind, type SourceScope,
 } from '@obligarth/shared';
 import type { AppleCatalogView } from '../apple/catalog';
-import { appContribution, type Contribution } from './contributions';
+import { apkAppContribution, appContribution, type AppVersionRef, type Contribution } from './contributions';
 import type { PayloadCompanion } from './payloadRefs';
 import { androidAppContribution } from '../../android/apps/appPolicy';
 
@@ -101,7 +101,13 @@ export interface ResolvedResource {
   contributions: Contribution[];
   /** platformFamily android (lot AN-C1, raccord of AN-E1): an app of the tenant's Android catalog, which brings the key
    *  android:app[<package>] (delivered in amapi:policy), never apple:app[…]. */
-  app?: { identifier: string; supportedPlatforms: string[]; storeId: string | null; platformFamily?: 'apple' | 'android' };
+  app?: {
+    identifier: string; supportedPlatforms: string[]; storeId: string | null; platformFamily?: 'apple' | 'android';
+    /** apps.kind and apps.uuid; an internal app ('enterprise', P0-7 T6) carries the version to deliver (loader.ts). */
+    kind?: string;
+    uuid?: string;
+    version?: AppVersionRef | null;
+  };
 }
 
 export interface ResolutionInput {
@@ -114,7 +120,14 @@ export interface ResolutionInput {
   /** Resources by resourceKey(type, tenantId, id). */
   resources: Map<string, ResolvedResource>;
   catalog: AppleCatalogView;
+  /** The active self-service requests of the devices (app_install_requests, P0-7 T3), as selfServiceKey(device, app
+   *  tenant, app): an app assigned with install 'available' goes to a device only when it is here. Filled by the
+   *  loader (loadDevices) for the resolution and for the impact preview alike; absent: no request. */
+  selfService?: ReadonlySet<string>;
 }
+
+/** The key of a self-service request in ResolutionInput.selfService. */
+export const selfServiceKey = (deviceId: number, appTenantId: number, appId: number): string => `${deviceId}:${appTenantId}:${appId}`;
 
 /** A retained setting, with what the writer and the impact preview need besides the stored row. */
 export interface ResolvedSetting extends EffectiveSetting {
@@ -128,8 +141,9 @@ export interface ResolvedSetting extends EffectiveSetting {
   /** The items of the version the winning value references ($payloadRef; lot P0-2, tranche T8), passed on like the
    *  value: for the compilation only, never written with the effective state. */
   companions?: PayloadCompanion[];
-  /** An app: its App Store id (the compilation's iTunesStoreID / AppStoreID). */
-  app?: { storeId: string | null };
+  /** An app: its App Store id (the compilation's iTunesStoreID / AppStoreID); an internal app (kind 'enterprise', P0-7
+   *  T6): its uuid and the version to deliver (the compilation's ManifestRef). */
+  app?: { storeId: string | null; kind?: string; appUuid?: string; version?: AppVersionRef | null };
 }
 
 export interface DeviceResolution { deviceId: number; settings: ResolvedSetting[] }
@@ -197,20 +211,25 @@ export function variableValue(name: PolicyVariable | AgentTemplateVariable, d: R
  *  later, DDM active, no managed configuration, no takeover, and the declaration not left out of what the device
  *  announced (management.client-capabilities, INT-INTC-R7): a device that reported its declaration types without
  *  app.managed gets the command InstallApplication, as a device under 17.2 does. Types not reported yet (null): the
- *  declaration, which waits for the report (a report that changes them asks for the resolution again, ddm/status.ts). */
+ *  declaration, which waits for the report (a report that changes them asks for the resolution again, ddm/status.ts).
+ *  An app offered in self-service (install 'available', P0-7 D2 A) always goes by the command, once requested. An
+ *  internal app (kind 'enterprise', P0-7 D13) too: the command and its ManifestURL, the DDM AppManaged comes with the
+ *  assets. */
 export function appViaDeclaration(d: ResolutionDevice, app: NonNullable<Contribution['app']>): boolean {
   const v = versionNum(d.osVersion);
   return (d.platform === 'ios' || d.platform === 'ipados') && v !== null && v >= 17_002_000 && d.ddmEnabled
+    && app.install !== 'available' && app.kind !== 'enterprise'
     && !app.config && !app.takeOver
     && (d.declarationTypes === null || d.declarationTypes.includes(APP_MANAGED_DECLARATION));
 }
 
-function availabilityOf(input: ResolutionInput, d: ResolutionDevice, c: Contribution): SettingAvailability {
+function availabilityOf(input: ResolutionInput, d: ResolutionDevice, c: Contribution, res: ResolvedResource): SettingAvailability {
   const unresolved = c.variables.find((v) => variableValue(v, d, input.tenant, c.kind) === null) ?? null;
   // A key of the bridge agent (lot PONT-POL §5.4): the devices of the channel legacy_agent only, their agent not
   // revoked (D5); the wipe threshold on corporate devices only (B3). Its own section: the android kind stays AMAPI's.
   if (c.kind === 'agent') {
-    if (d.channel !== 'legacy_agent') return { status: 'not_applicable', reason: 'platform_unsupported' };
+    // An APK of the catalog (P0-7 T8): installed by the bridge agent only; any other channel (AMAPI, Apple) cannot.
+    if (d.channel !== 'legacy_agent') return { status: 'not_applicable', reason: res.type === 'app' ? 'channel_unsupported' : 'platform_unsupported' };
     if (d.revoked) return { status: 'not_applicable', reason: 'device_revoked' };
     if (c.settingKey === AGENT_WIPE_KEY && d.ownership !== 'corporate') return { status: 'not_applicable', reason: 'ownership_forbidden' };
     // The managed configuration of apps (lot P1-QR §6 ter): agent 1.4.2 and later; an older one is never sent appConfigs.
@@ -244,6 +263,24 @@ function availabilityOf(input: ResolutionInput, d: ResolutionDevice, c: Contribu
   if (c.kind === 'app' && c.app) {
     if (c.app.supportedPlatforms.length > 0 && !c.app.supportedPlatforms.includes(d.platform)) {
       return { status: 'not_applicable', reason: 'platform_unsupported' };
+    }
+    // Offered in self-service (P0-7 T3), after the platform check (an app the device cannot run is never offered):
+    // without an active request of the device, offered only: no artifact, no licence asked (the compilation and the
+    // licence gate ignore what is not 'available'). Requested: the same availability as a required app.
+    if (c.app.install === 'available' && !input.selfService?.has(selfServiceKey(d.id, res.tenantId, res.id))) {
+      return { status: 'not_applicable', reason: 'self_service_offered' };
+    }
+    // An internal app (P0-7 T6, critère 7): the minimum OS of the version delivered, and the devices of an ad hoc
+    // profile only (the UDIDs it lists, compared without case). An OS not reported yet is not held too old.
+    if (c.app.kind === 'enterprise' && c.app.version) {
+      const v = c.app.version;
+      const min = v.minimumOsVersion ? versionNum(v.minimumOsVersion) : null;
+      const os = versionNum(d.osVersion);
+      if (min !== null && os !== null && os < min) return { status: 'not_applicable', reason: 'os_too_old', detail: v.minimumOsVersion! };
+      if (v.profileKind === 'ad_hoc') {
+        const udid = (d.udid ?? '').toLowerCase();
+        if (!udid || !v.provisionedUdids.some((u) => u.toLowerCase() === udid)) return { status: 'not_applicable', reason: 'device_not_provisioned' };
+      }
     }
     if (appViaDeclaration(d, c.app)) {
       return availability(input.catalog.entry(APP_MANAGED_DECLARATION) ?? APP_MANAGED_FALLBACK, null, facts(d),
@@ -334,6 +371,8 @@ export function resolveDevice(input: ResolutionInput, d: ResolutionDevice, byTar
     const conflict: SettingConflictEntry[] = [];
     for (const o of list.slice(1)) {
       if (o.rank !== w.rank || o.a.priority !== w.a.priority) break;
+      // An app assigned 'required' and 'available' (P0-7 T3) at the same rank and priority: different value hashes
+      // (options.install is in the value), a conflict like any other; the winner decides the mode. Intended.
       if (o.c.valueHash !== w.c.valueHash || o.c.removed !== w.c.removed) {
         conflict.push({ type: o.res.type, id: o.res.id, tenantId: o.res.tenantId, assignmentId: o.a.id, valueHash: o.c.valueHash });
       }
@@ -348,7 +387,7 @@ export function resolveDevice(input: ResolutionInput, d: ResolutionDevice, byTar
         type: w.res.type, id: w.res.id, tenantId: w.res.tenantId, versionId: w.res.versionId, assignmentId: w.a.id,
         scope: w.scope, scopeId: w.scopeId, rank: w.rank, priority: w.a.priority,
       },
-      availability: w.c.removed ? { status: 'available' } : availabilityOf(input, d, w.c),
+      availability: w.c.removed ? { status: 'available' } : availabilityOf(input, d, w.c, w.res),
       conflict: conflict.length ? conflict : null,
       type: w.c.type,
       kind: w.c.kind,
@@ -356,7 +395,8 @@ export function resolveDevice(input: ResolutionInput, d: ResolutionDevice, byTar
       instance: w.c.instance,
       ...(w.c.value !== undefined && !w.c.removed ? { value: w.c.value } : {}),
       ...(w.c.companions?.length && !w.c.removed ? { companions: w.c.companions } : {}),
-      ...(w.c.app ? { app: { storeId: w.c.app.storeId } } : {}),
+      ...(w.c.app ? { app: { storeId: w.c.app.storeId, ...(w.c.app.kind === 'enterprise'
+        ? { kind: 'enterprise', appUuid: w.c.app.appUuid ?? '', version: w.c.app.version ?? null } : {}) } } : {}),
     });
   }
   settings.sort((x, y) => (x.settingKey < y.settingKey ? -1 : x.settingKey > y.settingKey ? 1 : 0));
@@ -369,8 +409,9 @@ const appContributionCache = new WeakMap<ResolutionAssignment, Contribution>();
 function appContributionOf(res: ResolvedResource, a: ResolutionAssignment): Contribution {
   const hit = appContributionCache.get(a);
   if (hit) return hit;
-  const c = res.app!.platformFamily === 'android' ? androidAppAssignmentContribution(res.app!.identifier, a.options ?? {})
-    : appContribution(res.app!, a.options ?? {});
+  const c = res.app!.kind === 'apk' ? apkAppContribution({ id: res.id, tenantId: res.tenantId, identifier: res.app!.identifier })
+    : res.app!.platformFamily === 'android' ? androidAppAssignmentContribution(res.app!.identifier, a.options ?? {})
+      : appContribution(res.app!, a.options ?? {});
   appContributionCache.set(a, c);
   return c;
 }

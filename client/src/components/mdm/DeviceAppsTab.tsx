@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { AppWindow, Check, Copy, ExternalLink, LayoutGrid, List, RefreshCw, Search } from 'lucide-react';
-import type { CollectedField, DeviceAppView } from '@obligarth/shared';
+import type { CollectedField, DeviceAppView, ManagementChannel } from '@obligarth/shared';
 import { mdmApi } from '@/api/mdm.api';
 import { useAuthStore } from '@/store/authStore';
 import { Drawer } from '@/components/common/Drawer';
@@ -12,6 +12,7 @@ import { deliveryLabel, deliveryTone } from '@/components/apps/delivery';
 import { StateBadge } from '@/components/mdm/DeviceStateBadges';
 import { formatBytes, formatDateTime } from '@/components/mdm/PlatformIcon';
 import { apiErrorMessage, trCode } from '@/utils/apiError';
+import { SelfServicePanel } from '@/components/mdm/device/SelfServicePanel';
 
 // The applications of a device (modele-donnees-mdm §5), as a grid of their icons: the ones installed by the user
 // first, the managed ones (with the assignments that deliver them and the state of their delivery), the system ones
@@ -51,7 +52,12 @@ function readView(): 'grid' | 'list' {
 const byName = (a: DeviceAppView, b: DeviceAppView) =>
   (a.name || a.identifier).localeCompare(b.name || b.identifier, undefined, { sensitivity: 'base' }) || a.identifier.localeCompare(b.identifier);
 
-export function DeviceAppsTab({ deviceId, collected }: { deviceId: number; collected: CollectedField[] }) {
+export function DeviceAppsTab({ deviceId, collected, channel, canAct = false }: {
+  deviceId: number; collected: CollectedField[];
+  /** The channel of the device: the self-service section (P0-7) is shown for Apple and AMAPI, never the bridge agent. */
+  channel?: ManagementChannel;
+  canAct?: boolean;
+}) {
   const { t } = useTranslation();
   const { isAdmin, permissions } = useAuthStore();
   const canManage = isAdmin() || (permissions?.tenantCapabilities ?? []).includes('mdm.apps.manage');
@@ -264,6 +270,7 @@ export function DeviceAppsTab({ deviceId, collected }: { deviceId: number; colle
           </button>
         </div>
       )}
+      {(channel === 'apple_mdm' || channel === 'amapi') && <SelfServicePanel deviceId={deviceId} canAct={canAct} />}
       <Drawer open={sel !== null} onClose={() => setSelected(null)} size="md" title={t('mdm.inventory.app') || 'Application'}
         icon={<AppWindow className="h-5 w-5 text-accent" />}>
         {sel && <AppDetail app={sel} canManage={canManage} badge={badgeOf(sel)} />}

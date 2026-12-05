@@ -89,7 +89,8 @@ export async function androidAppDetail(q: Knex | Knex.Transaction, tenantId: num
 /** forShare: the batch of assignments holds the app live until it commits (archiveAndroidApp waits for it, then sees
  *  the assignment: review AN-E1, never an assignment to an archived app). */
 export async function readAndroidApp(q: Knex | Knex.Transaction, tenantId: number, ref: number | string, o: { forUpdate?: boolean; forShare?: boolean } = {}): Promise<AndroidAppRow | null> {
-  const b = q('apps').where({ tenant_id: tenantId, platform_family: 'android' }).whereNull('archived_at');
+  // An APK of the bridge agent (kind 'apk', P0-7 T8) is not an AMAPI app: never read, refreshed nor archived here.
+  const b = q('apps').where({ tenant_id: tenantId, platform_family: 'android' }).whereNot('kind', 'apk').whereNull('archived_at');
   if (typeof ref === 'number') b.where({ id: ref }); else if (UUID_RE.test(ref)) b.where({ uuid: ref }); else return null;
   if (o.forUpdate) b.forUpdate(); else if (o.forShare) b.forShare();
   return (await b.first(COLUMNS) as AndroidAppRow | undefined) ?? null;
@@ -97,7 +98,7 @@ export async function readAndroidApp(q: Knex | Knex.Transaction, tenantId: numbe
 
 export async function listAndroidApps(tenantId: number, actor: DbActor): Promise<AndroidAppView[]> {
   return asTenant(tenantId, actor, async () => {
-    const rows = await db('apps').where({ tenant_id: tenantId, platform_family: 'android' }).whereNull('archived_at')
+    const rows = await db('apps').where({ tenant_id: tenantId, platform_family: 'android' }).whereNot('kind', 'apk').whereNull('archived_at')
       .orderBy([{ column: 'name' }, { column: 'id' }]).select(COLUMNS) as AndroidAppRow[];
     return rows.map(appView);
   });
@@ -165,7 +166,7 @@ export async function addAndroidApp(tenantId: number, userId: number | null, req
 }
 
 async function readAndroidAppByPackage(q: Knex | Knex.Transaction, tenantId: number, pkg: string): Promise<AndroidAppRow | null> {
-  return (await q('apps').where({ tenant_id: tenantId, platform_family: 'android', identifier: pkg }).whereNull('archived_at')
+  return (await q('apps').where({ tenant_id: tenantId, platform_family: 'android', identifier: pkg }).whereNot('kind', 'apk').whereNull('archived_at')
     .first(COLUMNS) as AndroidAppRow | undefined) ?? null;
 }
 
@@ -219,6 +220,7 @@ export const METADATA_RETRY_MS = 3_600_000;
 export async function refreshDueAndroidApps(tenantId: number, o: { gateway?: AndroidGateway; limit?: number } = {}): Promise<{ refreshed: number; unavailable: number; failed: number; remaining: boolean }> {
   const limit = Math.max(1, Math.min(o.limit ?? 50, 200));
   const due = await asTenant(tenantId, APPS_ACTOR, () => db('apps').where({ tenant_id: tenantId, platform_family: 'android' })
+    .whereNot('kind', 'apk')   // an APK of the bridge agent (P0-7 T8) is not in Play: its metadata are its versions'
     .whereNull('archived_at')
     .where((w) => w.whereNull('metadata_refreshed_at').orWhere('metadata_refreshed_at', '<', db.raw("now() - interval '24 hours'")))
     .orderByRaw('metadata_refreshed_at ASC NULLS FIRST, id').limit(limit + 1).pluck('id')) as number[];

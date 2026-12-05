@@ -1,9 +1,9 @@
 import type { Knex } from 'knex';
 import type { AssignmentTargetScope, JsonValue, PolicyContentV1 } from '@obligarth/shared';
 import { appleCatalog, type AppleCatalogView } from '../apple/catalog';
-import { policyContributions, type Contribution } from './contributions';
+import { policyContributions, type AppVersionRef, type Contribution } from './contributions';
 import {
-  resourceKey, type ResolutionAssignment, type ResolutionDevice, type ResolutionInput, type ResolvedResource,
+  resourceKey, selfServiceKey, type ResolutionAssignment, type ResolutionDevice, type ResolutionInput, type ResolvedResource,
 } from './resolver';
 
 // =============================================================================
@@ -26,6 +26,10 @@ export interface PolicyState {
 export interface DeviceSet {
   devices: ResolutionDevice[];
   groupAncestors: Map<number, Array<{ groupId: number; depth: number }>>;
+  /** The active self-service requests of the devices (P0-7 T3), as ResolutionInput.selfService: spread with the set
+   *  into the input of the resolution. A reshape of the impact preview keeps the current set's (a change of the
+   *  assignments or of the tree moves no request). */
+  selfService?: Set<string>;
 }
 
 // Contributions of the published versions, by tenant and version (immutable once published). They carry the values
@@ -89,6 +93,34 @@ export function contributionsOf(tenantId: number, version: { id: number; content
     : compute();
 }
 
+/**
+ * The version each internal app ('enterprise', P0-7 T6, §4.3) delivers, by '<tenant>:<app>': its published version;
+ * without one, the last withdrawn, marked withdrawn (the reconciliation sends nothing for it and nothing is
+ * uninstalled: D7). An app with neither is absent (its assignment was refused at the write: appNoPublishedVersion).
+ */
+async function deliveredVersions(q: Knex | Knex.Transaction, apps: Array<[number, number]>): Promise<Map<string, AppVersionRef>> {
+  const out = new Map<string, AppVersionRef>();
+  for (let i = 0; i < apps.length; i += 500) {
+    const rows = await q('app_versions').whereIn(['tenant_id', 'app_id'], apps.slice(i, i + 500)).whereIn('state', ['published', 'withdrawn'])
+      .where({ file_kind: 'ipa' })
+      .orderBy([{ column: 'tenant_id' }, { column: 'app_id' }])
+      .orderByRaw("(state = 'published') DESC, withdrawn_at DESC NULLS LAST, id DESC")
+      .select('tenant_id', 'app_id', 'uuid', 'sha256', 'bundle_version', 'minimum_os_version', 'provisioned_udids', 'state',
+        q.raw("signing->>'profileKind' AS profile_kind")) as
+      Array<{ tenant_id: number; app_id: number; uuid: string; sha256: string; bundle_version: string; minimum_os_version: string | null;
+        provisioned_udids: string[] | null; state: string; profile_kind: string | null }>;
+    for (const r of rows) {
+      const k = `${Number(r.tenant_id)}:${Number(r.app_id)}`;
+      if (out.has(k)) continue;
+      out.set(k, {
+        uuid: String(r.uuid).toLowerCase(), sha256: String(r.sha256).trim(), bundleVersion: r.bundle_version, minimumOsVersion: r.minimum_os_version ?? null,
+        profileKind: r.profile_kind ?? null, provisionedUdids: Array.isArray(r.provisioned_udids) ? r.provisioned_udids : [], withdrawn: r.state !== 'published',
+      });
+    }
+  }
+  return out;
+}
+
 /** The resources of a list of assignments: published policies (their current version), apps not archived. */
 export async function loadResources(q: Knex | Knex.Transaction, tenantId: number, assignments: ResolutionAssignment[],
   catalog: AppleCatalogView = appleCatalog()): Promise<Map<string, ResolvedResource>> {
@@ -140,14 +172,19 @@ export async function loadResources(q: Knex | Knex.Transaction, tenantId: number
   }
   if (appIds.length) {
     const rows = await q('apps').whereIn(['tenant_id', 'id'], appIds).whereNull('archived_at')
-      .select('id', 'tenant_id', 'identifier', 'name', 'supported_platforms', 'store_id', 'platform_family') as
-      Array<{ id: number; tenant_id: number; identifier: string; name: string; supported_platforms: string[] | null; store_id: string | null; platform_family: string }>;
+      .select('id', 'uuid', 'tenant_id', 'identifier', 'name', 'supported_platforms', 'store_id', 'platform_family', 'kind') as
+      Array<{ id: number; uuid: string; tenant_id: number; identifier: string; name: string; supported_platforms: string[] | null; store_id: string | null;
+        platform_family: string; kind: string }>;
+    const versions = await deliveredVersions(q, rows.filter((r) => r.kind === 'enterprise').map((r): [number, number] => [Number(r.tenant_id), Number(r.id)]));
     for (const r of rows) {
+      const enterprise = r.kind === 'enterprise';
       resources.set(resourceKey('app', Number(r.tenant_id), Number(r.id)), {
         type: 'app', id: Number(r.id), tenantId: Number(r.tenant_id), versionId: null, name: r.name, contributions: [],
         app: {
           identifier: r.identifier, supportedPlatforms: Array.isArray(r.supported_platforms) ? r.supported_platforms : [], storeId: r.store_id ?? null,
           platformFamily: r.platform_family === 'android' ? 'android' : 'apple',
+          kind: r.kind,
+          ...(enterprise ? { uuid: String(r.uuid).toLowerCase(), version: versions.get(`${Number(r.tenant_id)}:${Number(r.id)}`) ?? null } : {}),
         },
       });
     }
@@ -276,7 +313,20 @@ export async function loadDevices(q: Knex | Knex.Transaction, tenantId: number, 
   }));
   const groupIds = [...new Set(devices.map((d) => d.groupId).filter((g): g is number => g !== null))];
   const groupAncestors = await loadGroupAncestors(q, tenantId, groupIds);
-  return { devices, groupAncestors };
+  const selfService = await loadSelfServiceRequests(q, tenantId, deviceIds === null ? null : devices.map((d) => d.id));
+  return { devices, groupAncestors, selfService };
+}
+
+/** The active self-service requests (app_install_requests, P0-7 T3) of devices of a tenant (all: null), in one query,
+ *  as selfServiceKey(device, app tenant, app). */
+export async function loadSelfServiceRequests(q: Knex | Knex.Transaction, tenantId: number, deviceIds: number[] | null): Promise<Set<string>> {
+  const out = new Set<string>();
+  if (deviceIds !== null && deviceIds.length === 0) return out;
+  const query = q('app_install_requests').where({ tenant_id: tenantId, state: 'active' });
+  if (deviceIds !== null) query.whereIn('device_id', deviceIds);
+  const rows = await query.select('device_id', 'app_tenant_id', 'app_id') as Array<{ device_id: number; app_tenant_id: number; app_id: number }>;
+  for (const r of rows) out.add(selfServiceKey(Number(r.device_id), Number(r.app_tenant_id), Number(r.app_id)));
+  return out;
 }
 
 /** The ancestors of groups (closure), the group itself at depth 0. */
@@ -333,5 +383,5 @@ export async function loadResolutionInput(q: Knex | Knex.Transaction, tenantId: 
   const s = state ?? await loadPolicyState(q, tenantId, catalog);
   const set = await loadDevices(q, tenantId, deviceIds);
   return { tenantId, tenant: s.tenant, devices: set.devices, groupAncestors: set.groupAncestors,
-    assignments: s.assignments, resources: s.resources, catalog };
+    assignments: s.assignments, resources: s.resources, catalog, selfService: set.selfService };
 }

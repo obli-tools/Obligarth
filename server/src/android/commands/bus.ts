@@ -227,7 +227,7 @@ export async function enqueueAndroidCommands(trx: Knex.Transaction, req: Enqueue
   // user installed in the personal profile nor a package the catalog does not know.
   if (req.type === 'CLEAR_APP_DATA') {
     const names = params.packageNames as string[];
-    const known = await trx('apps').where({ tenant_id: tenantId, platform_family: 'android' }).whereNull('archived_at')
+    const known = await trx('apps').where({ tenant_id: tenantId, platform_family: 'android' }).whereNot('kind', 'apk').whereNull('archived_at')
       .whereIn('identifier', names).pluck('identifier') as string[];
     if (known.length !== names.length) throw new AndroidCommandError(422, 'invalidCommandParams', 'app_not_managed');
   }

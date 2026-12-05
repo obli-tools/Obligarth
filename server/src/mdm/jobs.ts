@@ -4,6 +4,9 @@ import { db } from '../db';
 import { PermanentJobError, registerJob, type JobContext, type JobHandle, type JobResult } from '../jobs';
 import { isAppleEdgeError } from '../apple/edge/errors';
 import { appleEdge } from '../apple/edge/instance';
+import { forEachTenant, withTenantTransaction } from '../db/tenantContext';
+import { checkInternalExpiryInTx, collectAppFiles } from './apps/internal/maintenance';
+import { hasDueApps, refreshTenantAppMetadata, STORE_METADATA_ACTOR, storeEngine } from './apps/storeMetadata';
 
 // =============================================================================
 // Durable jobs of the MDM data model (docs: modele-donnees-mdm §10.5; file
@@ -95,6 +98,67 @@ async function releaseEnrollment(ctx: JobContext<z.infer<typeof ReleasePayload>>
   }
 }
 
+// ── App Store metadata (P0-7 T2, §4.1) ─────────────────────────────────────────
+// mdm.apps-metadata-all (platform, daily 04:25 UTC): the tenants with App Store apps whose metadata are 7 days old
+// or never read get their mdm.apps-metadata (tenant, stately t:<tenant>), which looks them up by 200 and updates
+// name, publisher, icon and minimum OS (never a field of metadata.overrides). Nothing when the provider is off.
+
+const AppsMetadataPayload = z.object({ tenantId: z.number().int().positive() }).strict();
+let appsMetadataJob: JobHandle<z.infer<typeof AppsMetadataPayload>> | null = null;
+
+async function appsMetadataAll(ctx: JobContext<Record<string, never>>): Promise<JobResult> {
+  if (!(await storeEngine.available())) return { output: { skipped: 'provider_off' } };
+  let sent = 0;
+  const { failed } = await forEachTenant(ctx.dbActor, async (tenantId) => {
+    ctx.throwIfAborted();
+    if (!(await hasDueApps(db, tenantId))) return;
+    await appsMetadataJob!.send({ tenantId }, { singletonKey: 't:' + tenantId, tenantId });
+    sent++;
+  });
+  return { output: { tenants: sent, failed } };
+}
+
+async function appsMetadata(ctx: JobContext<z.infer<typeof AppsMetadataPayload>>): Promise<JobResult> {
+  const r = await refreshTenantAppMetadata(ctx.payload.tenantId, STORE_METADATA_ACTOR);
+  if (r.skipped) return { output: { skipped: r.skipped } };
+  return { output: { apps: r.apps, updated: r.updated, notFound: r.notFound, platformsKept: r.platformsKept, busy: r.busy ? 1 : 0 } };
+}
+
+/** The handle of mdm.apps-metadata (registerMdmModule must have run). */
+export function appsMetadataTenantJob(): JobHandle<z.infer<typeof AppsMetadataPayload>> {
+  if (!appsMetadataJob) throw new Error('mdm.apps-metadata is not registered (registerMdmModule)');
+  return appsMetadataJob;
+}
+
+// ── Internal apps (P0-7 T6, §4.3) ──────────────────────────────────────────────
+// mdm.apps-internal-expiry (platform, daily 05:10 UTC): in each tenant, the alerts of the signatures of its internal
+// apps (30 days, 7 days, expired; resolved once valid again). mdm.apps-files-gc (platform, weekly, Sunday 05:40 UTC):
+// in each tenant, the files of its store no version names, older than 7 days (apps/internal/maintenance.ts).
+
+async function appsInternalExpiry(ctx: JobContext<Record<string, never>>): Promise<JobResult> {
+  let expiring = 0;
+  let expired = 0;
+  const { ok, failed } = await forEachTenant(ctx.dbActor, async (tenantId) => {
+    ctx.throwIfAborted();
+    const r = await withTenantTransaction(tenantId, ctx.dbActor, (trx) => checkInternalExpiryInTx(trx, tenantId));
+    expiring += r.expiring;
+    expired += r.expired;
+  });
+  return { output: { tenants: ok, failed, expiring, expired } };
+}
+
+async function appsFilesGc(ctx: JobContext<Record<string, never>>): Promise<JobResult> {
+  let files = 0;
+  let bytes = 0;
+  const { ok, failed } = await forEachTenant(ctx.dbActor, async (tenantId) => {
+    ctx.throwIfAborted();
+    const r = await collectAppFiles(db, tenantId);
+    files += r.files;
+    bytes += r.bytes;
+  });
+  return { output: { tenants: ok, failed, files, bytes } };
+}
+
 let registered = false;
 
 /** The jobs of the data model (registerMdmModule). */
@@ -111,5 +175,62 @@ export function registerMdmJobs(): void {
     timeoutSeconds: 60,
     notify: true,
     handler: releaseEnrollment,
+  });
+  appsMetadataJob = registerJob({
+    name: 'mdm.apps-metadata',
+    scope: 'tenant',
+    description: 'Refresh the App Store metadata of the apps of a tenant (name, publisher, icon, minimum OS)',
+    payload: AppsMetadataPayload,
+    policy: 'stately',
+    retry: { limit: 3, delaySeconds: 300, backoff: true, maxDelaySeconds: 3600 },
+    timeoutSeconds: 600,
+    heartbeatSeconds: 60,
+    pollSeconds: 300,
+    handler: appsMetadata,
+  });
+  registerJob({
+    name: 'mdm.apps-metadata-all',
+    scope: 'platform',
+    description: 'Every day: the refresh of the App Store metadata of every tenant whose apps are due',
+    payload: z.object({}).strict(),
+    policy: 'exclusive',
+    schedule: { cron: '25 4 * * *' },
+    retry: { limit: 2, delaySeconds: 600, backoff: true },
+    timeoutSeconds: 600,
+    pollSeconds: 300,
+    deadLetter: false,
+    trackStatus: 'queue',
+    manualRun: true,
+    handler: appsMetadataAll,
+  });
+  registerJob({
+    name: 'mdm.apps-internal-expiry',
+    scope: 'platform',
+    description: 'Every day: the alerts of the signatures of the internal apps of every tenant (30 days, 7 days, expired)',
+    payload: z.object({}).strict(),
+    policy: 'exclusive',
+    schedule: { cron: '10 5 * * *' },
+    retry: { limit: 2, delaySeconds: 600, backoff: true },
+    timeoutSeconds: 600,
+    pollSeconds: 300,
+    deadLetter: false,
+    trackStatus: 'queue',
+    manualRun: true,
+    handler: appsInternalExpiry,
+  });
+  registerJob({
+    name: 'mdm.apps-files-gc',
+    scope: 'platform',
+    description: 'Every week: the files of the internal apps no version names, older than 7 days, removed',
+    payload: z.object({}).strict(),
+    policy: 'exclusive',
+    schedule: { cron: '40 5 * * 0' },
+    retry: { limit: 2, delaySeconds: 600, backoff: true },
+    timeoutSeconds: 1800,
+    pollSeconds: 300,
+    deadLetter: false,
+    trackStatus: 'queue',
+    manualRun: true,
+    handler: appsFilesGc,
   });
 }

@@ -17,10 +17,12 @@
     "test:guard": "node --import tsx --test \"src/guard/*.test.ts\"",
     "test:mdm": "node --import ./src/services/deviceKey/test-resolve.mjs --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test \"src/mdm/**/*.test.ts\"",
     "test:apple": "node --import ./src/services/deviceKey/test-resolve.mjs --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test \"src/apple/**/*.test.ts\"",
+    "test:surface": "node --import ./src/services/deviceKey/test-resolve.mjs --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test \"src/surface/**/*.test.ts\"",
     "test:reports": "node --import ./src/services/deviceKey/test-resolve.mjs --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test \"src/reports/**/*.test.ts\"",
     "test:ops": "node --import ./src/services/deviceKey/test-resolve.mjs --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test \"src/ops/**/*.test.ts\"",
     "test:privacy": "node --import ./src/services/deviceKey/test-resolve.mjs --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test \"src/privacy/**/*.test.ts\"",
     "test:legacy-agent": "node --import tsx --test \"src/legacyAgent/**/*.test.ts\"",
+    "test:android": "node --import ./src/services/deviceKey/test-resolve.mjs --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test \"src/android/**/*.test.ts\"",
     "test:remote": "node --import ./src/services/deviceKey/test-resolve.mjs --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test \"src/remote/**/*.test.ts\""
   },
   "dependencies": {

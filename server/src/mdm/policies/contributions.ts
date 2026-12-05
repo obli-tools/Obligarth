@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
-  artifactOf, settingKeyOf, settingKeysOf, variablesOf,
+  artifactOf, agentRequiredAppKey, settingKeyOf, settingKeysOf, variablesOf,
   LEGACY_AGENT_POLICY_ARTIFACT_KEY,
   type AgentTemplateVariable, type JsonValue, type MergeDescriptor, type PolicyContentV1, type SchemaEntry, type SettingKind,
 } from '@obligarth/shared';
@@ -60,8 +60,31 @@ export interface Contribution {
   /** The items of the version the value references ($payloadRef), sorted by ref; absent when it references none.
    *  Read by the compilation only, like the value. */
   companions?: PayloadCompanion[];
-  /** Apps: the identifier and the options of the assignment. */
-  app?: { identifier: string; config: boolean; takeOver: boolean; supportedPlatforms: string[]; storeId: string | null };
+  /** Apps: the identifier and the options of the assignment. install (P0-7 T3): 'available', offered in self-service,
+   *  installed only on an active request of the device (ResolutionInput.selfService), always by the command. */
+  app?: {
+    identifier: string; config: boolean; takeOver: boolean; supportedPlatforms: string[]; storeId: string | null;
+    install: 'required' | 'available';
+    /** The kind of the app (apps.kind); absent: an App Store app (rows and tests before P0-7 T6). */
+    kind?: string;
+    /** An internal app ('enterprise', P0-7 T6): its uuid and the version to deliver (null: none, the compilation
+     *  refuses it). */
+    appUuid?: string;
+    version?: AppVersionRef | null;
+  };
+}
+
+/** The version of an internal app the resolution delivers (P0-7 T6, §4.3): the published one; without one, the last
+ *  withdrawn (withdrawn true), so that a withdrawal uninstalls nothing (D7, §4.3). */
+export interface AppVersionRef {
+  uuid: string;
+  sha256: string;
+  bundleVersion: string;
+  minimumOsVersion: string | null;
+  /** 'enterprise' (every device) or 'ad_hoc' (the UDIDs of provisionedUdids only). */
+  profileKind: string | null;
+  provisionedUdids: string[];
+  withdrawn: boolean;
 }
 
 const REMOVED_HASH = createHash('sha256').update('{"$remove":true}').digest('hex');
@@ -146,9 +169,15 @@ export function policyContributions(content: PolicyContentV1, catalog: AppleCata
   return out;
 }
 
-/** The contribution of an app assignment (section 8.2): apple:app[<identifier>], its options as the value. */
-export function appContribution(app: { identifier: string; supportedPlatforms: string[]; storeId?: string | null }, options: Record<string, JsonValue>): Contribution {
+/** The contribution of an app assignment (section 8.2): apple:app[<identifier>], its options as the value. The value
+ *  holds options.install: two assignments of one app at the same rank and priority, one 'required' and the other
+ *  'available', have different value hashes, so they are a conflict like any other (the winner, the first by the
+ *  resolution's order, decides the mode): that is intended (P0-7 T3), the console shows the conflict. */
+export function appContribution(app: {
+  identifier: string; supportedPlatforms: string[]; storeId?: string | null; kind?: string; uuid?: string; version?: AppVersionRef | null;
+}, options: Record<string, JsonValue>): Contribution {
   const d: MergeDescriptor = { kind: 'app', merge: 'atomic' };
+  const enterprise = app.kind === 'enterprise';
   return {
     settingKey: settingKeyOf('app', d, { instance: app.identifier }),
     type: 'app',
@@ -156,7 +185,9 @@ export function appContribution(app: { identifier: string; supportedPlatforms: s
     key: null,
     instance: app.identifier,
     artifactKey: null,
-    valueHash: valueHashOf(options),
+    // An internal app (P0-7 T6): the hash covers the file of the version delivered, so that a new version published
+    // changes the artifact and installs it again; an App Store app keeps the hash of its options alone.
+    valueHash: enterprise ? valueHashOf({ options, version: app.version?.sha256 ?? null }) : valueHashOf(options),
     value: options,
     removed: false,
     variables: variablesOf(options.config ?? null),
@@ -167,7 +198,27 @@ export function appContribution(app: { identifier: string; supportedPlatforms: s
       takeOver: options.takeOver === true,
       supportedPlatforms: app.supportedPlatforms,
       storeId: app.storeId ?? null,
+      // Stored options always carry install (normalizeAppOptions); an older row without it is a required app.
+      install: options.install === 'available' ? 'available' : 'required',
+      ...(app.kind ? { kind: app.kind } : {}),
+      ...(enterprise ? { appUuid: app.uuid ?? '', version: app.version ?? null } : {}),
     },
+  };
+}
+
+/**
+ * The contribution of an assignment of an APK of the bridge agent (kind 'apk', P0-7 T8, §4.4): the key
+ * agent:requiredApp[<package>] a policy's requiredApps brings too (same rank and priority rules between them), kind
+ * 'agent', never compiled for the agent (isServerOnlyAgentKey, policyChannel.ts): the server installs it
+ * (legacyAgent/requiredApps.ts), reading the app's published version at each pass. Its value names the app only, so a
+ * new version published never changes the hash (nothing written again: the job reads the version, and a new versionCode
+ * installs again by the minVersion rule).
+ */
+export function apkAppContribution(app: { id: number; tenantId: number; identifier: string }): Contribution {
+  const value = { source: 'catalog', appId: app.id, appTenantId: app.tenantId } as JsonValue;
+  return {
+    settingKey: agentRequiredAppKey(app.identifier), type: 'legacyAgent', kind: 'agent', key: null, instance: null,
+    artifactKey: LEGACY_AGENT_POLICY_ARTIFACT_KEY, valueHash: valueHashOf(value), value, removed: false, variables: [], requiresAsset: false,
   };
 }
 

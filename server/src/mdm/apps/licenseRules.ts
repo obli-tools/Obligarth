@@ -12,9 +12,13 @@ const obj = (v: unknown): Record<string, unknown> => {
   return x && typeof x === 'object' && !Array.isArray(x) ? x as Record<string, unknown> : {};
 };
 
-/** The App Store id and the licence's kind an app artifact's body names (compile.ts, compileApp). */
-export function licenseOfBody(key: string, body: unknown): { storeId: string | null; kind: LicenseKind } {
+/** The App Store id and the licence's kind an app artifact's body names (compile.ts, compileApp). An internal app's
+ *  body (its ManifestRef, P0-7 T6) needs no licence: manifest true, no App Store id. */
+export function licenseOfBody(key: string, body: unknown): { storeId: string | null; kind: LicenseKind; manifest?: true } {
   const b = obj(body);
+  if (key.startsWith('app:') && typeof b.ManifestRef === 'string' && b.ManifestRef !== '') {
+    return { storeId: null, kind: b.LicenseAssignment === 'user' ? 'user' : 'device', manifest: true };
+  }
   if (key.startsWith('app:')) {
     const id = typeof b.iTunesStoreID === 'number' && b.iTunesStoreID > 0 ? String(b.iTunesStoreID) : null;
     return { storeId: id, kind: b.LicenseAssignment === 'user' ? 'user' : 'device' };

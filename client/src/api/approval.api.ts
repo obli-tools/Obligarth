@@ -15,7 +15,9 @@ export interface PendingApproval {
     // A change of a privacy profile or of the retention of the tenant (P0-13 T3, T4).
     | 'privacy_profile_change' | 'privacy_retention_change'
     // A remote assistance session held at 'restricted', a change of the settings of the remote assistance (P0-15 T3).
-    | 'remote_session' | 'remote_settings_change';
+    | 'remote_session' | 'remote_settings_change'
+    // The publication of a version of an internal app (IPA, APK of the bridge agent) held at 'restricted' (P0-7).
+    | 'mdm_app_version_publish';
   description: string;
   payload: Record<string, any>;
   status: 'pending' | 'approved' | 'denied' | 'executed' | 'expired' | 'cancelled';

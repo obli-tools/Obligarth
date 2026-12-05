@@ -37,7 +37,8 @@
     "device": "Appareil",
     "clear": "Effacer",
     "import": "Importer",
-    "add": "Ajouter"
+    "add": "Ajouter",
+    "remove": "Retirer"
   },
   "nav": {
     "remoteSessions": "Assistance à distance",
@@ -1960,6 +1961,14 @@
       "app_created": "Application ajoutée au catalogue",
       "app_updated": "Application du catalogue modifiée",
       "app_archived": "Application du catalogue archivée",
+      "app_self_service_requested": "Installation en libre-service demandée",
+      "app_self_service_cancelled": "Demande d'installation en libre-service annulée",
+      "app_self_service_removed_by_user": "Application en libre-service supprimée par l'utilisateur",
+      "app_version_uploaded": "Version d'application interne déposée",
+      "app_version_published": "Version d'application interne publiée",
+      "app_version_withdrawn": "Version d'application interne retirée",
+      "app_config_spec_imported": "Spécification AppConfig importée",
+      "app_config_spec_removed": "Spécification AppConfig supprimée",
       "group_created": "Groupe d'appareils créé",
       "group_updated": "Groupe d'appareils modifié",
       "group_deleted": "Groupe d'appareils supprimé",
@@ -2257,6 +2266,15 @@
     }
   },
   "approvals": {
+    "appVersion": {
+      "title": "Publication d'une version d'app interne",
+      "app": "App",
+      "version": "Version",
+      "file": "Fichier",
+      "fileApk": "APK (agent pont)",
+      "fileIpa": "IPA (Apple)",
+      "profileExpires": "Expiration du profil de provisionnement"
+    },
     "approve": "Approuver",
     "approveFailed": "Échec de l'approbation",
     "approveTitle": "Approuver cette demande ?",
@@ -3313,6 +3331,16 @@
           "title": "Signaux Obliwatch non transmis",
           "message": "{{count}} signal(aux) de sécurité mobile n’ont pas pu être transmis à Obliwatch pendant 72 heures : vérifiez le lien avec Obliwatch, puis renvoyez-les depuis la page Intégrations."
         }
+      },
+      "apps": {
+        "internal_profile_expiring": {
+          "title": "Signature d'une app interne bientôt expirée",
+          "message": "La signature de l'app interne {{appName}} (version {{version}}) expire dans {{daysLeft}} jour(s) ({{notAfter}}) : publiez une version signée de nouveau."
+        },
+        "internal_profile_expired": {
+          "title": "Signature d'une app interne expirée",
+          "message": "La signature de l'app interne {{appName}} (version {{version}}) a expiré le {{notAfter}} : l'app ne s'ouvre plus sur les appareils. Publiez une version signée de nouveau."
+        }
       }
     },
     "errors": {
@@ -3927,7 +3955,10 @@
       "variable_unresolved": "Une variable n'a pas de valeur pour cet appareil",
       "license_unavailable": "Aucune licence disponible",
       "device_revoked": "L'agent de l'appareil est révoqué",
-      "agent_too_old": "Demande une version plus récente de l’agent"
+      "agent_too_old": "Demande une version plus récente de l’agent",
+      "self_service_offered": "Proposée en libre-service : installée sur demande",
+      "device_not_provisioned": "Le profil de provisionnement de l'app ne liste pas cet appareil",
+      "channel_unsupported": "Le canal de gestion de l'appareil ne peut pas la livrer"
     },
     "artifactState": {
       "pending": "En attente",
@@ -3949,7 +3980,10 @@
       "compile_secret_in_declaration": "Une déclaration ne peut pas porter de secret",
       "compile_required": "Clé obligatoire manquante : {{key}}",
       "render_variable_unresolved": "Une variable n'a pas de valeur pour cet appareil",
-      "render_secret_unavailable": "Un secret de la politique est indisponible"
+      "render_secret_unavailable": "Un secret de la politique est indisponible",
+      "version_withdrawn": "La version de cette app interne est retirée : rien n'est envoyé tant qu'aucune version n'est publiée",
+      "download_url_unavailable": "L'adresse de téléchargement de l'app interne ne peut pas être construite (adresse publique du service des appareils manquante)",
+      "compile_app_version": "Cette app interne n'a aucune version à livrer"
     },
     "channel": {
       "ddm": "Déclaration",
@@ -4539,7 +4573,46 @@
     "adminRequired": "Seul un administrateur du tenant peut libérer une commande destructrice.",
     "releaseRateLimited": "Trop de commandes destructrices libérées depuis une heure : réessayez plus tard.",
     "packageNotConfirmed": "Cet APK a été renvoyé par un appareil : confirmez-le dans l'onglet Paquets de l'agent Android avant de l'installer.",
-    "capabilityMissing": "Votre équipe n'a pas la capacité exigée par cette action (sur cet appareil, pour une commande d'appareil)."
+    "capabilityMissing": "Votre équipe n'a pas la capacité exigée par cette action (sur cet appareil, pour une commande d'appareil).",
+    "alreadyInstalled": "L'app est déjà installée : retirez-la de l'appareil au lieu d'annuler la demande",
+    "apkIdentityMismatch": "Le fichier APK ne correspond pas au paquet déclaré dans le dépôt (nom ou versionCode).",
+    "appConfigBundleMismatch": "Ce fichier AppConfig décrit une autre app (son identifiant de bundle diffère)",
+    "appConfigInvalid": "La configuration gérée ne respecte pas la spécification AppConfig de l’app",
+    "appConfigSpecAppleOnly": "Une spécification AppConfig ne décrit qu’une app Apple",
+    "appConfigSpecInvalid": "Le fichier AppConfig est refusé (DTD, entité, profondeur, taille ou format)",
+    "appConfigSpecNotFound": "Cette app n’a pas de spécification AppConfig",
+    "appKindMismatch": "Cette app n’est pas une app interne",
+    "appNoPublishedVersion": "Publiez une version de cette app interne avant de l'affecter",
+    "appNotOffered": "Cette app n'est pas proposée en libre-service à cet appareil",
+    "appVersionAlreadyPublished": "Cette version est déjà publiée",
+    "appVersionChanged": "La version a changé depuis la demande",
+    "appVersionNotFound": "Version introuvable",
+    "appVersionWithdrawn": "Cette version est déjà retirée",
+    "bundleIdMismatch": "L’identifiant de bundle de l’IPA n’est pas celui de cette app",
+    "developmentBuild": "Une build de développement est refusée : signez l’app pour une distribution Enterprise ou ad hoc",
+    "invalidBundleIdentifier": "L’identifiant de bundle de l’IPA est absent ou invalide",
+    "invalidBundleVersion": "La version (CFBundleVersion) de l’IPA est absente ou invalide",
+    "ipaNotUploaded": "Téléversez d’abord l’IPA",
+    "ipaUnreadable": "L’IPA est illisible",
+    "notAnIpa": "Ce fichier n’est pas une IPA (archive ZIP avec une app sous Payload/)",
+    "packageNotFound": "Ce paquet n’est pas dans le dépôt d’APK du tenant.",
+    "payloadTooLarge": "Le fichier dépasse la taille maximale d’un fichier ou ce que laisse le quota du tenant",
+    "plistImportInvalid": "Cette liste de propriétés ne peut pas être importée comme configuration gérée",
+    "profileExpired": "Le profil de provisionnement a expiré",
+    "profileMissing": "L’IPA ne contient pas de profil de provisionnement",
+    "profileUnreadable": "Le profil de provisionnement de l’IPA est illisible",
+    "profileUnsupported": "Le profil de provisionnement n’est ni Enterprise ni ad hoc",
+    "selfServiceRateLimited": "Trop de demandes en libre-service pour cet appareil : réessayez dans une heure",
+    "selfServiceRequestNotFound": "Aucune demande en libre-service active pour cette app sur cet appareil",
+    "signerMismatch": "Le signataire du fichier APK n’est pas celui déclaré dans le dépôt.",
+    "storeLookupEmpty": "L'App Store ne donne pas cette app : saisissez son identifiant et son nom",
+    "storeSearchBusy": "La recherche App Store est occupée : réessayez dans un instant",
+    "storeSearchFailed": "L'App Store n'a pas pu être joint : réessayez plus tard",
+    "storeSearchUnavailable": "La recherche App Store n'est pas disponible sur cette instance : saisissez l'identifiant et le nom de l'app",
+    "unsupportedMediaType": "Ce type de fichier n’est pas accepté",
+    "unsupportedPlatform": "L’app n’est destinée ni à l’iPhone ni à l’iPad",
+    "versionExists": "Ce fichier est déjà une version",
+    "versionNotNewer": "Le versionCode de cet APK doit être supérieur à celui de la version publiée."
   },
   "deviceEnrollment": {
     "title": "Inscription des appareils",
@@ -4785,7 +4858,185 @@
       "vpnUuidHint": "Le trafic de l'app passe par le VPN par app qui porte ce VPNUUID.",
       "vpnUuidNone": "Aucun VPN par app dans les politiques de ce tenant : saisissez un VPNUUID, ou laissez vide.",
       "vpnUuidUnknown": "Aucun VPN par app de ce tenant ne porte ce VPNUUID : l'app n'aura pas de VPN tant qu'une politique ne le définit pas.",
-      "vpnUuidPolicies": "politique : {{policies}}"
+      "vpnUuidPolicies": "politique : {{policies}}",
+      "appConfigUnknownKey": "Certaines clés de la configuration ne figurent pas dans la spécification AppConfig de l’app : elles sont envoyées quand même."
+    },
+    "selfServiceBadge": "Libre-service",
+    "addModal": {
+      "tabs": "Type d’app",
+      "tabStore": "App Store",
+      "tabInternal": "App interne (IPA)",
+      "tabApk": "APK (agent pont)"
+    },
+    "storeSearch": {
+      "label": "Rechercher dans l’App Store",
+      "placeholder": "Nom, identifiant App Store ou bundle id",
+      "platform": "Plateforme",
+      "iphone": "iPhone",
+      "ipad": "iPad",
+      "minChars": "Saisissez au moins 2 caractères.",
+      "searching": "Recherche dans l’App Store…",
+      "noResult": "Aucune app trouvée. Vérifiez le nom ou l’identifiant, ou ajoutez l’app à la main.",
+      "free": "Gratuite",
+      "paid": "Payante",
+      "vppLicences": "{{count}} licence(s) disponible(s)",
+      "inCatalog": "Déjà au catalogue",
+      "open": "Ouvrir",
+      "addThis": "Ajouter",
+      "manual": "Ajouter à la main (identifiant App Store, bundle id, nom)",
+      "manualTitle": "Ajout à la main"
+    },
+    "internal": {
+      "dropHint": "Déposez un fichier IPA ici",
+      "choose": "Choisir un fichier",
+      "limitHint": "Signé avec un profil Enterprise ou ad hoc ; les builds de développement sont refusés.",
+      "uploading": "Envoi de {{name}}…",
+      "version": "Version",
+      "minimumOs": "OS minimal",
+      "size": "Taille",
+      "team": "Équipe",
+      "profileKind": "Profil",
+      "enterprise": "Enterprise",
+      "adHoc": "Ad hoc · {{count}} appareil(s)",
+      "profileExpires": "Expiration du profil",
+      "certExpires": "Expiration du certificat",
+      "existingApp": "Cette app est déjà au catalogue : le fichier en devient une nouvelle version.",
+      "addVersion": "Ajouter la version",
+      "created": "App interne ajoutée au catalogue",
+      "versionAdded": "Version ajoutée"
+    },
+    "apk": {
+      "hint": "Choisissez un paquet confirmé du dépôt d’APK : il devient une version de l’app, installée par l’agent pont une fois publiée.",
+      "none": "Aucun paquet confirmé dans le dépôt d’APK.",
+      "unconfirmed": "{{count}} paquet(s) à confirmer sur la page de l’agent pont",
+      "created": "App APK ajoutée au catalogue",
+      "uploaded": "APK ajouté au dépôt",
+      "uploadTitle": "Envoyer un nouvel APK au dépôt",
+      "packageName": "Nom du paquet",
+      "versionCode": "versionCode",
+      "versionName": "versionName",
+      "upload": "Envoyer"
+    },
+    "versions": {
+      "title": "Versions",
+      "add": "Nouvelle version",
+      "none": "Aucune version pour l’instant.",
+      "version": "Version",
+      "created": "Ajoutée",
+      "publish": "Publier",
+      "withdraw": "Retirer",
+      "confirmPublish": "Publier la version {{version}} ? Les appareils auxquels l’app est affectée la recevront.",
+      "confirmWithdraw": "Retirer la version {{version}} ? Elle n’est plus distribuée ; rien n’est désinstallé.",
+      "pendingApproval": "Un second approbateur doit accepter la publication : rien n’est encore publié.",
+      "published": "Version publiée",
+      "withdrawn": "Version retirée",
+      "minOs": "OS {{version}}+",
+      "profileUntil": "Profil jusqu’au {{date}}",
+      "certUntil": "Certificat jusqu’au {{date}}",
+      "state": {
+        "uploaded": "Téléversée",
+        "published": "Publiée",
+        "withdrawn": "Retirée"
+      }
+    },
+    "configSpec": {
+      "title": "Spécification AppConfig",
+      "badge": "AppConfig",
+      "import": "Importer un fichier",
+      "replace": "Remplacer",
+      "imported": "Spécification importée",
+      "importedWarnings": "Spécification importée ({{count}} élément(s) ignoré(s))",
+      "confirmRemove": "Supprimer la spécification AppConfig de cette app ? Les configurations déjà affectées restent.",
+      "removed": "Spécification supprimée",
+      "none": "Aucune spécification : la configuration de l’app se saisit par clés. Importez le fichier AppConfig de l’éditeur pour obtenir un formulaire.",
+      "summary": "{{fields}} champ(s) dans {{groups}} groupe(s), importée le {{date}}",
+      "required": "Obligatoire",
+      "present": "Importée",
+      "absent": "Aucune",
+      "types": {
+        "string": "Texte",
+        "integer": "Entier",
+        "real": "Nombre",
+        "boolean": "Booléen",
+        "date": "Date",
+        "data": "Données",
+        "stringArray": "Liste de textes",
+        "integerArray": "Liste d’entiers",
+        "dict": "Dictionnaire"
+      }
+    },
+    "installMode": {
+      "title": "Installation",
+      "required": "Requise",
+      "available": "Libre-service",
+      "mixed": "Requise sur certaines cibles, en libre-service sur d’autres"
+    },
+    "install": {
+      "title": "Installation",
+      "required": "Requise",
+      "available": "Disponible en libre-service",
+      "requiredHint": "Installée sur chaque appareil ciblé et maintenue.",
+      "availableHint": "Proposée aux appareils : installée seulement quand elle est demandée pour l’utilisateur. L’utilisateur peut la supprimer.",
+      "removableForced": "Toujours permis pour une app en libre-service.",
+      "apkRequired": "Un APK de l’agent pont est toujours installé sur les appareils ciblés."
+    },
+    "configEditor": {
+      "title": "Configuration gérée (facultative, sans secret)",
+      "mode": "Vue",
+      "modeForm": "Formulaire",
+      "modeKeys": "Clés",
+      "modeJson": "JSON avancé",
+      "importPlist": "Importer un plist",
+      "imported": "{{count}} clé(s) importée(s)",
+      "suspectSecrets": "Écartées, elles ressemblent à des secrets : {{keys}}",
+      "noSpec": "Cette app n’a pas de spécification AppConfig : utilisez la vue Clés, ou importez-en une dans le volet de l’app.",
+      "openApp": "Ouvrir l’app",
+      "otherKeys": "Autres clés",
+      "useDefault": "Utiliser la valeur par défaut ({{value}})",
+      "unknownKeys": "Absentes de la spécification (envoyées quand même) : {{keys}}",
+      "hasErrors": "Des valeurs ne respectent pas la spécification : la vue Formulaire les montre.",
+      "key": "Clé",
+      "newKey": "Nouvelle clé",
+      "addKey": "Ajouter",
+      "removeKey": "Supprimer la clé",
+      "keyExists": "Cette clé existe déjà.",
+      "noKeys": "Aucune clé pour l’instant.",
+      "types": {
+        "string": "Chaîne",
+        "integer": "Entier",
+        "real": "Réel",
+        "boolean": "Booléen",
+        "date": "Date",
+        "data": "Données",
+        "array": "Tableau",
+        "dict": "Dictionnaire"
+      },
+      "issue": {
+        "required": "Obligatoire",
+        "type": "Type incorrect",
+        "min": "Sous le minimum",
+        "max": "Au-dessus du maximum",
+        "pattern": "Ne respecte pas le format attendu",
+        "values": "Hors des valeurs admises",
+        "unknown_key": "Absente de la spécification"
+      }
+    },
+    "selfService": {
+      "title": "Libre-service",
+      "subtitle": "Apps proposées à cet appareil, installées sur demande.",
+      "install": "Installer pour l’utilisateur",
+      "cancel": "Annuler",
+      "openPlay": "Ouvrir dans Play",
+      "openPlayHint": "L’utilisateur l’installe depuis le Play Store de l’appareil (Google Play géré).",
+      "requested": "Installation demandée pour l’utilisateur",
+      "cancelled": "Demande annulée",
+      "state": {
+        "offered": "Proposée",
+        "requested": "Demandée",
+        "installing": "Installation",
+        "installed": "Installée",
+        "failed": "Échec"
+      }
     }
   },
   "deviceRetirement": {
@@ -7562,7 +7813,8 @@
         "nextAttempt": "Prochaine tentative",
         "attempts": "Échec {{count}}/{{max}}",
         "limitHint": "Au plus {{limit}} installations par tenant toutes les 10 minutes et {{limit}} en cours à la fois ; les apps « En attente de son tour » sont prises à un passage suivant.",
-        "rearm": "Pour réessayer tout de suite : installez-la à la main depuis la fiche de l'appareil, ou choisissez un autre paquet dans la politique."
+        "rearm": "Pour réessayer tout de suite : installez-la à la main depuis la fiche de l'appareil, ou choisissez un autre paquet dans la politique.",
+        "catalogApp": "Catalogue d'apps"
       },
       "tenant": {
         "appsLimited": "Le profil de confidentialité de ce tenant limite l'inventaire des apps aux apps gérées : une app absente ne prouve rien, donc rien n'est installé tant qu'il reste sur « apps gérées seulement ».",

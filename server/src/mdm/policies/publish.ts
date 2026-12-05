@@ -32,7 +32,8 @@ import {
 } from './publishGuard';
 import type { ResolutionAssignment } from './resolver';
 import { requestTenantResolution } from './triggers';
-import { assignableApp, normalizeAppOptions } from '../apps/appCatalogService';
+import { assignableApp, normalizeApkOptions, normalizeAppOptions } from '../apps/appCatalogService';
+import { appConfigHasUnknownKeys, checkAppConfigForPublish } from '../apps/appConfigSpecStore';
 import { requireTargetableGroup } from '../groups/smartGroupService';
 import { executeDeviceFactsChange, executeSmartGroupChange } from '../groups/governance';
 import { androidContributions } from '../android/contributions';
@@ -426,6 +427,8 @@ export async function normalizeChanges(q: Knex | Knex.Transaction, tenantId: num
   const touchedIds = new Set<number>();
   /** The Android apps of the batch (lot AN-C1): their options are an ApplicationPolicy, checked by the Android module. */
   const androidApps = new Set<number>();
+  /** APKs of the bridge agent (P0-7 T8): options {install:'required'} only, never the Android module's check. */
+  const apkApps = new Set<number>();
   let next = -1;
   // The capability of each kind of resource of the batch, read once.
   const held = new Map<string, boolean>();
@@ -457,7 +460,8 @@ export async function normalizeChanges(q: Knex | Knex.Transaction, tenantId: num
         }
       } else {
         const app = await assignableApp(q, tenantId, resourceTenantId, ch.resourceId!);
-        if (app.platformFamily === 'android') androidApps.add(app.id);
+        if (app.kind === 'apk') apkApps.add(app.id);
+        else if (app.platformFamily === 'android') androidApps.add(app.id);
       }
       const scope = ch.targetScope!;
       const targetId = scope === 'tenant' ? null : (ch.targetId ?? null);
@@ -472,8 +476,13 @@ export async function normalizeChanges(q: Knex | Knex.Transaction, tenantId: num
       if (resourceType === 'policy' && ch.options && Object.keys(ch.options).length) bad('A policy assignment has no options', 'options');
       if (resourceType === 'app' && mode === 'exclude' && ch.options && Object.keys(ch.options).length) bad('An exclusion has no options', 'options');
       const options = resourceType !== 'app' || mode !== 'include' ? {}
-        : androidApps.has(ch.resourceId!) ? await checkedAndroidOptions(q, tenantId, ch.resourceId!, ch.options ?? {}, i)
-          : normalizeAppOptions(ch.options ?? {});
+        : apkApps.has(ch.resourceId!) ? normalizeApkOptions(ch.options ?? {})
+          : androidApps.has(ch.resourceId!) ? await checkedAndroidOptions(q, tenantId, ch.resourceId!, ch.options ?? {}, i)
+            : normalizeAppOptions(ch.options ?? {});
+      // P0-7 T7: the managed configuration of an Apple app against its AppConfig specification (422 appConfigInvalid).
+      if (resourceType === 'app' && mode === 'include' && !androidApps.has(ch.resourceId!) && !apkApps.has(ch.resourceId!)) {
+        await checkAppConfigForPublish(q, tenantId, resourceTenantId, ch.resourceId!, (options as Record<string, JsonValue>).config, i);
+      }
       const exists = await q('assignments').where({
         tenant_id: tenantId, resource_type: resourceType, resource_tenant_id: resourceTenantId, resource_id: ch.resourceId, target_scope: scope,
       }).where((w) => (targetId === null ? w.whereNull('target_id') : w.where({ target_id: targetId }))).first('id');
@@ -514,18 +523,31 @@ export async function normalizeChanges(q: Knex | Knex.Transaction, tenantId: num
     }
     if (before.resourceType === 'policy' && ch.options && Object.keys(ch.options).length) bad('A policy assignment has no options', 'options');
     if (before.resourceType === 'app' && mode === 'exclude' && ch.options && Object.keys(ch.options).length) bad('An exclusion has no options', 'options');
-    const android = before.resourceType === 'app' && await isAndroidApp(q, before.resourceTenantId, before.resourceId);
+    const apk = before.resourceType === 'app' && await isApkApp(q, before.resourceTenantId, before.resourceId);
+    const android = before.resourceType === 'app' && !apk && await isAndroidApp(q, before.resourceTenantId, before.resourceId);
     const options = before.resourceType !== 'app' || mode === 'exclude' ? (mode === 'exclude' ? {} : before.options)
+      : apk ? normalizeApkOptions(ch.options !== undefined ? ch.options : {})
       : android ? await checkedAndroidOptions(q, tenantId, before.resourceId, ch.options !== undefined ? ch.options : before.options ?? {}, i)
         : ch.options !== undefined ? normalizeAppOptions(ch.options) : Object.keys(before.options ?? {}).length ? before.options : normalizeAppOptions({});
+    // P0-7 T7: options given again for an Apple app: checked against its AppConfig specification (kept options are not:
+    // a specification imported after the assignment never blocks a change of its priority or mode).
+    if (before.resourceType === 'app' && mode === 'include' && !android && !apk && ch.options !== undefined) {
+      await checkAppConfigForPublish(q, tenantId, before.resourceTenantId, before.resourceId, (options as Record<string, JsonValue>).config, i);
+    }
     deltas.push({ before, after: { ...before, mode, priority: ch.priority ?? before.priority, options } });
   }
   return deltas;
 }
 
 /** Is the app an Android app of the catalog? */
+/** An app of the tenant's Android catalog (Play, private), an APK of the bridge agent excepted (isApkApp). */
 async function isAndroidApp(q: Knex | Knex.Transaction, tenantId: number, appId: number): Promise<boolean> {
-  return !!(await q('apps').where({ tenant_id: tenantId, id: appId, platform_family: 'android' }).first('id'));
+  return !!(await q('apps').where({ tenant_id: tenantId, id: appId, platform_family: 'android' }).whereNot('kind', 'apk').first('id'));
+}
+
+/** An APK of the bridge agent (kind apk, P0-7 T8): never the Android module's options. */
+async function isApkApp(q: Knex | Knex.Transaction, tenantId: number, appId: number): Promise<boolean> {
+  return !!(await q('apps').where({ tenant_id: tenantId, id: appId, kind: 'apk' }).first('id'));
 }
 
 /**
@@ -723,18 +745,29 @@ export async function changeAssignments(req: Request, tenantId: number, rawBody:
 }
 
 /** The non-blocking warnings of a batch (lot P0-2, tranche T7): an app included with a per-app VPN (options.vpnUuid)
- *  that no applayer of the tenant's policies carries (vpnUuidUnknown). Never a refusal: the VPN may come later. */
+ *  that no applayer of the tenant's policies carries (vpnUuidUnknown). Never a refusal: the VPN may come later.
+ *  P0-7 T7: an Apple app whose configuration, given in this batch, names a key its AppConfig specification does not
+ *  know (appConfigUnknownKey: the file may lag behind the app). */
 async function assignmentWarnings(tenantId: number, deltas: AssignmentDelta[]): Promise<AssignmentWarning[]> {
   const named = new Set<string>();
+  let unknownKey = false;
   for (const d of deltas) {
     const a = d.after;
     if (!a || a.resourceType !== 'app' || a.mode !== 'include') continue;
     const id = (a.options as Record<string, JsonValue> | undefined)?.vpnUuid;
     if (typeof id === 'string' && id) named.add(id);
+    // Options kept as they were (the same object): not given in this batch.
+    if (!unknownKey && !(d.before && d.before.options === a.options)) {
+      unknownKey = await appConfigHasUnknownKeys(db, tenantId, a.resourceTenantId, a.resourceId, (a.options as Record<string, JsonValue> | undefined)?.config);
+    }
   }
-  if (!named.size) return [];
-  const known = new Set((await knownVpnUuids(tenantId)).map((k) => k.vpnUuid));
-  return [...named].some((id) => !known.has(id)) ? ['vpnUuidUnknown'] : [];
+  const out: AssignmentWarning[] = [];
+  if (named.size) {
+    const known = new Set((await knownVpnUuids(tenantId)).map((k) => k.vpnUuid));
+    if ([...named].some((id) => !known.has(id))) out.push('vpnUuidUnknown');
+  }
+  if (unknownKey) out.push('appConfigUnknownKey');
+  return out;
 }
 
 // ── Approval of a publication or of a batch (request type mdm_policy_publish) ──
