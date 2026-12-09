@@ -1,5 +1,5 @@
 import {
-  AGENT_KIOSK_KEY, AGENT_SCREEN_LOCK_KEY, agentAppConfigKey, agentCertKey, agentDpmKey, agentFileKey, agentGrantKey, agentKnoxKey, agentRequiredAppKey, agentWifiKey, agentWifiRemoveKey,
+  AGENT_KIOSK_KEY, AGENT_SCREEN_LOCK_KEY, agentAppConfigKey, agentCertKey, agentDpmKey, agentFileKey, agentGrantKey, agentKnoxKey, agentRemovedAppKey, agentRequiredAppKey, agentWifiKey, agentWifiRemoveKey,
   isAgentTemplateVariable,
   variablesInString,
   type AgentTemplateVariable, type JsonValue, type LegacyAgentPolicySection,
@@ -18,7 +18,8 @@ import { valueHashOf } from '../policies/contributions';
 // (agent:grant[<package>/<permission>], agent 1.4.0, its value {package, permission, state}), a required app
 // (agent:requiredApp[<package>], its value {packageId, mode}: server-side only,
 // resolved like the others but never compiled for the agent, see
-// legacyAgent/policyChannel.ts and requiredApps.ts). The value is kept as the version stores it: secrets as
+// legacyAgent/policyChannel.ts and requiredApps.ts), an app to remove (agent:removedApp[<package>], its value true:
+// server-side only too, legacyAgent/removedApps.ts). The value is kept as the version stores it: secrets as
 // references, templates as templates; its hash never derives from a secret.
 // The variables come only from the text of a file template (A5) and from the
 // templates of the entries of a managed configuration, and from the template of the screen lock PIN. Only a
@@ -82,5 +83,6 @@ export function legacyAgentContributions(section: LegacyAgentPolicySection | und
   for (const r of section.requiredApps ?? []) {
     if (r && typeof r.packageName === 'string') push(agentRequiredAppKey(r.packageName), { packageId: r.packageId, mode: r.mode } as JsonValue);
   }
+  for (const p of section.removedApps ?? []) if (typeof p === 'string') push(agentRemovedAppKey(p), true);
   return out.sort((x, y) => (x.settingKey < y.settingKey ? -1 : x.settingKey > y.settingKey ? 1 : 0));
 }

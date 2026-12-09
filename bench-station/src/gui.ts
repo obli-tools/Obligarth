@@ -369,6 +369,8 @@ export function createBenchApp(deps: BenchAppDeps = {}): BenchApp {
     agent: () => need().agent(),
     downloadApk: (s, d) => need().downloadApk(s, d),
     requiredApps: (id) => need().requiredApps(id),
+    // 1.0.15: the list with the packages to remove beside it (an api without it: nothing to remove).
+    appsList: async (id) => { const x = need(); return x.appsList ? x.appsList(id) : { apps: await x.requiredApps(id), removedApps: null }; },
     permissionGrants: (id) => { const a = need(); return a.permissionGrants ? a.permissionGrants(id) : Promise.resolve([]); },
     downloadPackage: (s, id, d) => need().downloadPackage(s, id, d),
     planApps: (b) => need().planApps(b),
@@ -460,7 +462,7 @@ export function createBenchApp(deps: BenchAppDeps = {}): BenchApp {
       ownerSetHere: r.ownerSetHere,
       // Lot BANC-A: the step apps (« Apps n/N », the failures), « compléter les apps ».
       mode: r.mode,
-      apps: r.apps ? { ...r.apps, failed: r.apps.failed.map((f) => ({ ...f })) } : null,
+      apps: r.apps ? { ...r.apps, failed: r.apps.failed.map((f) => ({ ...f })), removeFailed: [...r.apps.removeFailed], removeKept: [...r.apps.removeKept] } : null,
       appsProof: r.appsProof,
     };
   };

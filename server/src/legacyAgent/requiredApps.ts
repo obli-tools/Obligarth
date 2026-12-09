@@ -1,6 +1,6 @@
 import type { Knex } from 'knex';
 import {
-  AGENT_REQUIRED_APP_KEY_PREFIX, AGENT_REQUIRED_APP_MODES, SITE_LOW_STORAGE_BYTES, parseAgentKey,
+  AGENT_REMOVED_APP_KEY_PREFIX, AGENT_REQUIRED_APP_KEY_PREFIX, AGENT_REQUIRED_APP_MODES, SITE_LOW_STORAGE_BYTES, parseAgentKey,
   type AgentRequiredApp, type LegacyAgentCommandState, type LegacyAgentRequiredAppReason, type LegacyAgentRequiredAppState,
   type LegacyAgentRequiredAppView, type LegacyAgentRequiredAppsTenantView, type LegacyAgentRequiredAppsView,
 } from '@obligarth/shared';
@@ -16,6 +16,9 @@ import { logger } from '../utils/logger';
 import { LEGACY_AGENT_ACTOR } from './actor';
 import { legacyAgentCommands, wakeAfterCommit } from './commands';
 import { CATALOG_INSTALL_KEY_PREFIX, catalogInstallKey, reconcileCatalogUninstalls } from './catalogApps';
+import {
+  REMOVED_APP_KEY_LIKE, benchRemovedPackages, evaluateRemoved, loadRemovedFacts, reconcileRemovedApps, removedAppViews, removedAppsBudget,
+} from './removedApps';
 
 // =============================================================================
 // Required apps of the bridge agent policies: the list requiredApps of the
@@ -39,12 +42,17 @@ import { CATALOG_INSTALL_KEY_PREFIX, catalogInstallKey, reconcileCatalogUninstal
 //              satisfied: never a loop of reinstalls); an app.install open
 //              (pending, sent) for the device and the package name, whatever
 //              its origin (queued); one acknowledged after the last inventory
-//              (awaiting_inventory); the tenant's privacy profile limits the
+//              (awaiting_inventory; in mode minVersion, not an install of a
+//              version older than the entry's package: it cannot have
+//              satisfied it); the tenant's privacy profile limits the
 //              apps to the managed ones and the app is absent (skipped: the
 //              absence proves nothing); 3 failed installs of this job for
 //              this package over the last 7 days (failed: no 4th before the
 //              oldest of them is 7 days old; another package in the policy
-//              starts the count again). A failure is an end error, rejected or
+//              starts the count AND the 24-hour backoff again: both are read
+//              from the installs of this job for the package id of the entry,
+//              so a new version published in the policy leaves at the next
+//              pass). A failure is an end error, rejected or
 //              expired, or an install acknowledged that the next inventory
 //              does not show; a cancellation (the operator's emergency stop)
 //              never counts; the last install of this job for this package
@@ -85,7 +93,13 @@ import { CATALOG_INSTALL_KEY_PREFIX, catalogInstallKey, reconcileCatalogUninstal
 // published installs again), none without one (withdrawn: nothing installed, nothing removed); its installs carry the
 // idempotency key 'catapp:…' (catalogApps.ts), and the uninstall of a package the catalog installed, once its key is
 // gone, is catalogApps.ts's, in the same pass (the only uninstall of this job; never a policy's required app).
-// Never an uninstall otherwise. The guard setting legacyAgentCommandsSensitive concerns
+// Never an uninstall otherwise, but those of the apps to remove of the policies (the list removedApps,
+// agent:removedApp[<package>]): removedApps.ts, run by this pass after the catalog's, under the same lock but within a
+// budget of its own (those uninstalls, known by their idempotency key 'removed-app:…', are left out of the window and
+// of the open count of the installs: a removal the user never answers holds no install back);
+// a package a device must have (a key agent:requiredApp[…] effective) is never removed by it: required wins, so the
+// installs of this job and those uninstalls never answer each other.
+// The guard setting legacyAgentCommandsSensitive concerns
 // the HUMAN requests only (commandGuard.ts): these installs come from a
 // published (approved) policy and only the matrix key legacy_agent.apps applies,
 // per device, as for the harvest and the automatic update. Emergency stop:
@@ -127,7 +141,8 @@ const RESTRICTION_KEY = 'legacy_agent.apps';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const VERSION_CODE_RE = /^[0-9]{1,15}$/;
 const OPEN_STATES: readonly LegacyAgentCommandState[] = ['pending', 'sent'];
-/** The commands of this job that share its budget: the installs, and the uninstalls of the catalog (P0-7 T8). */
+/** The commands of this job that share its budget: the installs, and the uninstalls of the catalog (P0-7 T8); never the
+ *  uninstalls of the apps to remove (budgetCommands leaves them out: they have their own budget, removedApps.ts). */
 const JOB_REQUEST_TYPES: readonly string[] = ['app.install', 'app.uninstall'];
 /** The ends that count as a failed attempt ('cancelled' never: the operator's emergency stop). */
 const FAILED_STATES: readonly LegacyAgentCommandState[] = ['error', 'rejected', 'expired'];
@@ -221,8 +236,12 @@ export function requiredAppDecision(f: RequiredAppFacts): RequiredAppDecision {
   // 4. An install already open, whatever its origin.
   const open = byNewest.find((c) => OPEN_STATES.includes(c.state));
   if (open) return out('queued', null, { openCommandId: open.id });
-  // 5. An install acknowledged after the last inventory: the next one tells.
-  if (byNewest.some((c) => c.state === 'acknowledged' && c.completedAt !== null && c.completedAt > (f.device.lastInventoryAt as number))) {
+  // 5. An install acknowledged after the last inventory: the next one tells. Not an install of an older version than the
+  // package of the entry in mode minVersion (a new version chosen in the policy right after the former one was
+  // installed): it cannot have satisfied the entry, the new version leaves now.
+  const pkgVersionCode = f.pkg.versionCode;
+  const mayHaveSatisfied = (c: RequiredAppCommandFact): boolean => f.entry.mode === 'install' || c.versionCode === null || c.versionCode >= pkgVersionCode;
+  if (byNewest.some((c) => c.state === 'acknowledged' && c.completedAt !== null && c.completedAt > (f.device.lastInventoryAt as number) && mayHaveSatisfied(c))) {
     return out('awaiting_inventory');
   }
   // The installs of this job acknowledged, then an inventory where the app is still missing or older: failed attempts
@@ -520,7 +539,10 @@ export async function deviceRequiredApps(tenantId: number, deviceId: number, dbA
     const items = f.pairs.filter((p) => p.availability !== 'available' || p.entry)
       .map((p) => viewOf(p, p.availability === 'available' ? byPair.get(p) ?? null : null))
       .sort((a, b) => (a.packageName < b.packageName ? -1 : a.packageName > b.packageName ? 1 : 0));
-    return { deviceId, evaluatedAt: new Date(f.now).toISOString(), perRunLimit: REQUIRED_APPS_PER_RUN, items };
+    // The apps to remove of its policies, as the pass decides them (removedApps.ts).
+    const rf = await db.transaction((trx) => loadRemovedFacts(trx, tenantId, [deviceId], REQUIRED_APPS_ACTOR));
+    const removed = removedAppViews(rf, await evaluateRemoved(rf, (ids) => restrictedDevices(tenantId, ids)));
+    return { deviceId, evaluatedAt: new Date(f.now).toISOString(), perRunLimit: REQUIRED_APPS_PER_RUN, items, removed };
   };
   return dbActor ? asTenant(tenantId, dbActor, run) : run();
 }
@@ -576,6 +598,14 @@ export async function benchRequiredApps(tenantId: number, deviceId: number): Pro
   return { items, setAside };
 }
 
+/** The packages the bench removes on one bridge device before it installs (in the caller's database context: the
+ *  tenant's): the apps to remove of its policies, required wins (removedApps.ts benchRemovedPackages). */
+export async function benchRemovedApps(tenantId: number, deviceId: number): Promise<string[]> {
+  const f = await db.transaction((trx) => loadRemovedFacts(trx, tenantId, [deviceId], REQUIRED_APPS_ACTOR));
+  if (f.pairs.length === 0) return [];
+  return benchRemovedPackages(f, (await restrictedDevices(tenantId, [deviceId])).has(deviceId));
+}
+
 // ── The reconciliation of a tenant ───────────────────────────────────────────
 
 export interface ReconcileOutput {
@@ -593,6 +623,10 @@ export interface ReconcileOutput {
   inventoryRequested: number;
   /** P0-7 T8: the uninstalls of packages the catalog installed, queued by the pass (catalogApps.ts). */
   catalogUninstalls: number;
+  /** The apps to remove (removedApps.ts): the pairs evaluated, the uninstalls queued, the pairs held after 3 failures. */
+  removedPairs: number;
+  removedUninstalls: number;
+  removedFailed: number;
   skipped: Partial<Record<LegacyAgentRequiredAppReason, number>>;
   frozen: boolean;
 }
@@ -601,7 +635,7 @@ type Log = Pick<typeof logger, 'info' | 'warn'>;
 
 const emptyOutput = (): ReconcileOutput => ({
   pairs: 0, installed: 0, queuedOpen: 0, awaitingInventory: 0, due: 0, queued: 0, deferred: 0, backoff: 0, failed: 0, enqueueFailed: 0,
-  inventoryRequested: 0, catalogUninstalls: 0, skipped: {}, frozen: false,
+  inventoryRequested: 0, catalogUninstalls: 0, removedPairs: 0, removedUninstalls: 0, removedFailed: 0, skipped: {}, frozen: false,
 });
 
 /** The budget of a pass (pure): the per-window limit less the installs of the window, and the open installs' cap less
@@ -645,6 +679,7 @@ export async function reconcileTenant(tenantId: number, dbActor: DbActor, opts: 
     if (f.pairs.length === 0) {
       if (full) await db.transaction((trx) => resolveInTx(trx, tenantId, ALERT));
       await catalogPass(tenantId, opts.deviceIds, out, log);
+      await removedPass(tenantId, opts.deviceIds, out, log);
       return out;
     }
     const evaluated = await evaluate(tenantId, f);
@@ -667,13 +702,11 @@ export async function reconcileTenant(tenantId: number, dbActor: DbActor, opts: 
     await db.transaction(async (trx) => {
       await trx.raw('SELECT pg_advisory_xact_lock(hashtext(?))', [`legacy-agent.required-apps:${tenantId}`]);
       if (due.length > 0 && !f.frozen) {
-        const recent = await trx('legacy_agent_commands')
-          .where({ tenant_id: tenantId, origin: 'system', actor: REQUIRED_APPS_ACTOR }).whereIn('request_type', JOB_REQUEST_TYPES as string[])
+        const recent = await budgetCommands(trx, tenantId)
           .where('created_at', '>', new Date(Date.now() - REQUIRED_APPS_WINDOW_MINUTES * 60_000)).count<{ n: string }[]>('* as n').first();
         // The installs of this job still open: the next ones wait for their results (a defective APK never reaches the
         // whole fleet before its first failures are known).
-        const openOfJob = await trx('legacy_agent_commands')
-          .where({ tenant_id: tenantId, origin: 'system', actor: REQUIRED_APPS_ACTOR }).whereIn('request_type', JOB_REQUEST_TYPES as string[])
+        const openOfJob = await budgetCommands(trx, tenantId)
           .whereIn('state', OPEN_STATES as string[]).where('created_at', '>', new Date(Date.now() - REQUIRED_APPS_OPEN_HOURS * HOUR_MS))
           .count<{ n: string }[]>('* as n').first();
         budget = installBudget(Number(recent?.n ?? 0), Number(openOfJob?.n ?? 0));
@@ -737,6 +770,7 @@ export async function reconcileTenant(tenantId: number, dbActor: DbActor, opts: 
       if (out.inventoryRequested > 0) log.info({ tenantId, devices: out.inventoryRequested }, 'legacy agent: inventory asked before a required app install');
     }
     await catalogPass(tenantId, opts.deviceIds, out, log);
+    await removedPass(tenantId, opts.deviceIds, out, log);
     out.deferred = Math.max(0, considered - budget);
     if (out.deferred > 0) log.info({ tenantId, deferred: out.deferred, budget }, 'legacy agent: required apps deferred by the per-run limit');
     if ((out.skipped.package_failing ?? 0) > 0) {
@@ -752,10 +786,18 @@ export async function reconcileTenant(tenantId: number, dbActor: DbActor, opts: 
   });
 }
 
+/** The commands of this job counted by the budget of the installs: its installs and the uninstalls of the catalog,
+ *  without the uninstalls of the apps to remove (their own budget: an uninstall prompt nobody answers, without Knox,
+ *  stays open for days and must never hold the required apps back). */
+export function budgetCommands(trx: Knex | Knex.Transaction, tenantId: number): Knex.QueryBuilder {
+  return trx('legacy_agent_commands').where({ tenant_id: tenantId, origin: 'system', actor: REQUIRED_APPS_ACTOR })
+    .whereIn('request_type', JOB_REQUEST_TYPES as string[])
+    .where((w) => w.whereNull('idempotency_key').orWhereNot('idempotency_key', 'like', REMOVED_APP_KEY_LIKE));
+}
+
 /** What the shared budget of the job still allows (installs and uninstalls of the catalog), in `trx`. */
 async function jobBudget(trx: Knex.Transaction, tenantId: number): Promise<number> {
-  const base = () => trx('legacy_agent_commands').where({ tenant_id: tenantId, origin: 'system', actor: REQUIRED_APPS_ACTOR })
-    .whereIn('request_type', JOB_REQUEST_TYPES as string[]);
+  const base = () => budgetCommands(trx, tenantId);
   const recent = await base().where('created_at', '>', new Date(Date.now() - REQUIRED_APPS_WINDOW_MINUTES * 60_000)).count<{ n: string }[]>('* as n').first();
   const open = await base().whereIn('state', OPEN_STATES as string[]).where('created_at', '>', new Date(Date.now() - REQUIRED_APPS_OPEN_HOURS * HOUR_MS))
     .count<{ n: string }[]>('* as n').first();
@@ -780,6 +822,33 @@ async function catalogPass(tenantId: number, deviceIds: number[] | undefined, ou
   }
 }
 
+/** The uninstalls of the apps to remove of the policies (removedApps.ts) after the installs and the catalog's
+ *  uninstalls of the pass, under the same lock, within their own budget (the caller's tenant context); then,
+ *  in its own transaction, an inventory asked of the devices whose last one is too old to decide. Never throws (logged). */
+async function removedPass(tenantId: number, deviceIds: number[] | undefined, out: ReconcileOutput, log: Log): Promise<void> {
+  try {
+    const o = await db.transaction(async (trx) => {
+      await trx.raw('SELECT pg_advisory_xact_lock(hashtext(?))', [`legacy-agent.required-apps:${tenantId}`]);
+      return reconcileRemovedApps(trx, tenantId, deviceIds, {
+        actor: REQUIRED_APPS_ACTOR, budget: (t) => removedAppsBudget(t, tenantId, REQUIRED_APPS_ACTOR), restricted: (ids) => restrictedDevices(tenantId, ids), log,
+      });
+    });
+    out.removedPairs = o.pairs;
+    out.removedUninstalls = o.queued;
+    out.removedFailed = o.failed;
+    out.enqueueFailed += o.enqueueFailed;
+    if (o.stale.length > 0) {
+      const asked = await db.transaction((trx) => trx('legacy_agent_devices').where({ tenant_id: tenantId }).whereIn('device_id', o.stale)
+        .whereNull('revoked_at').whereNull('inventory_requested_at').update({ inventory_requested_at: new Date() }));
+      out.inventoryRequested += asked;
+      if (asked > 0) log.info({ tenantId, devices: asked }, 'legacy agent: inventory asked before an app is removed');
+    }
+  } catch (err) {
+    out.enqueueFailed++;
+    log.warn({ tenantId, message: (err as Error)?.message?.slice(0, 200) }, 'legacy agent: apps to remove not evaluated');
+  }
+}
+
 // ── The jobs ─────────────────────────────────────────────────────────────────
 
 /** The flat output of a job (the skipped pairs by reason as skipped_<reason>). */
@@ -797,10 +866,10 @@ export async function requiredAppsSweep(ctx: JobContext<Record<string, never>>):
   const { failed } = await forEachTenant(ctx.dbActor, async (tenantId) => {
     ctx.throwIfAborted();
     const o = await reconcileTenant(tenantId, ctx.dbActor, {}, ctx.log);
-    if (o.pairs === 0) return;
+    if (o.pairs === 0 && o.removedPairs === 0) return;
     tenants++;
     if (o.frozen) frozenTenants++;
-    for (const k of ['pairs', 'installed', 'queuedOpen', 'awaitingInventory', 'due', 'queued', 'deferred', 'backoff', 'failed', 'enqueueFailed', 'inventoryRequested', 'catalogUninstalls'] as const) {
+    for (const k of ['pairs', 'installed', 'queuedOpen', 'awaitingInventory', 'due', 'queued', 'deferred', 'backoff', 'failed', 'enqueueFailed', 'inventoryRequested', 'catalogUninstalls', 'removedPairs', 'removedUninstalls', 'removedFailed'] as const) {
       total[k] += o[k];
     }
     for (const [r, n] of Object.entries(o.skipped)) total.skipped[r as LegacyAgentRequiredAppReason] = (total.skipped[r as LegacyAgentRequiredAppReason] ?? 0) + (n as number);
@@ -831,7 +900,7 @@ export function setRequiredAppsTenantJob(h: JobHandle<RequiredAppsTenantPayload>
 
 /**
  * A pass over one device once the outermost transaction committed (an inventory ingested), when the device has a
- * required app: no query in the caller's transaction, nothing on a rollback, never throws.
+ * required app or an app to remove: no query in the caller's transaction, nothing on a rollback, never throws.
  */
 export function requestRequiredAppsAfterCommit(trx: Knex.Transaction, tenantId: number, deviceId: number): void {
   try {
@@ -841,19 +910,21 @@ export function requestRequiredAppsAfterCommit(trx: Knex.Transaction, tenantId: 
       const job = tenantJob;
       if (!job || !defaultRuntime.isStarted()) return;
       const has = await asTenant(tenantId, LEGACY_AGENT_ACTOR, () => db('device_effective_settings')
-        .where({ tenant_id: tenantId, device_id: deviceId, removed: false }).where('setting_key', 'like', `${AGENT_REQUIRED_APP_KEY_PREFIX}%`).first('device_id'));
+        .where({ tenant_id: tenantId, device_id: deviceId, removed: false })
+        .where((w) => w.where('setting_key', 'like', `${AGENT_REQUIRED_APP_KEY_PREFIX}%`).orWhere('setting_key', 'like', `${AGENT_REMOVED_APP_KEY_PREFIX}%`)).first('device_id'));
       if (has) await job.send({ tenantId, deviceId }, { singletonKey: `t:${tenantId}:d:${deviceId}`, tenantId });
     }, () => undefined).catch((err) => logger.warn({ tenantId, deviceId, err: { message: (err as Error)?.message?.slice(0, 200) } },
       'legacy agent: required apps of a device not requested after its inventory'));
   } catch { /* never in the agent's way */ }
 }
 
-/** A pass over a tenant (after its resolution: a publication, an assignment, a group moved), when it has a required app. */
+/** A pass over a tenant (after its resolution: a publication, an assignment, a group moved), when it has a required app
+ *  or an app to remove. */
 export async function requestRequiredAppsTenant(trx: Knex.Transaction, tenantId: number): Promise<string | null> {
   const job = tenantJob;
   if (!job || !defaultRuntime.isStarted()) return null;
   const has = await trx('device_effective_settings').where({ tenant_id: tenantId, removed: false })
-    .where('setting_key', 'like', `${AGENT_REQUIRED_APP_KEY_PREFIX}%`).first('device_id')
+    .where((w) => w.where('setting_key', 'like', `${AGENT_REQUIRED_APP_KEY_PREFIX}%`).orWhere('setting_key', 'like', `${AGENT_REMOVED_APP_KEY_PREFIX}%`)).first('device_id')
     // P0-7 T8: an install of the catalog the withdrawal of its assignment may have to remove.
     ?? await trx('legacy_agent_commands').where({ tenant_id: tenantId, request_type: 'app.install', actor: REQUIRED_APPS_ACTOR, state: 'acknowledged' })
       .where('idempotency_key', 'like', `${CATALOG_INSTALL_KEY_PREFIX}%`).first('device_id');

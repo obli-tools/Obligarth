@@ -4384,6 +4384,9 @@
       "too_many_required_apps": "Trop d'apps obligatoires (32 au plus)",
       "package_not_found": "Paquet introuvable dans ce tenant",
       "package_not_confirmed": "Paquet non confirmé : confirmez-le avant de le rendre obligatoire",
+      "too_many_removed_apps": "Trop d'apps à retirer (64 au plus)",
+      "package_uninstall_blocked": "Cette politique bloque la désinstallation de ce paquet (liste Knox)",
+      "package_required_and_removed": "Cette politique rend ce paquet à la fois obligatoire et à retirer",
       "payload_ref_unknown": "L'élément référencé n'est pas dans cette version de la politique (ou retire une instance)",
       "payload_ref_type": "L'élément référencé n'est pas d'un type accepté par cette clé",
       "payload_ref_not_allowed": "Cette clé n'accepte pas de référence à un autre élément",
@@ -7430,6 +7433,7 @@
       "certs": "Certificats",
       "appConfigs": "Configuration des applis",
       "requiredApps": "Apps obligatoires",
+      "removedApps": "Apps à retirer",
       "permissionGrants": "Permissions"
     },
     "actions": {
@@ -7651,6 +7655,7 @@
       "cert": "Certificat",
       "appconfig": "Configuration d’appli",
       "requiredApp": "App obligatoire",
+      "removedApp": "App à retirer",
       "screenLock": "Verrouillage de l’écran"
     },
     "itemStates": {
@@ -7880,7 +7885,7 @@
       "missing": "Sans valeur sur cet appareil (la configuration ne lui est pas envoyée) :"
     },
     "requiredApps": {
-      "intro": "Le serveur installe ces apps sur les appareils de la politique où elles manquent (app.install), d'après un inventaire récent, au plus 50 par tenant toutes les 10 minutes et 50 en cours à la fois ; un paquet dont les installations échouent est arrêté. Rien n'est jamais désinstallé. Silencieux avec Knox, sinon Android demande à l'utilisateur.",
+      "intro": "Le serveur installe ces apps sur les appareils de la politique où elles manquent (app.install), d'après un inventaire récent, au plus 50 par tenant toutes les 10 minutes et 50 en cours à la fois ; un paquet dont les installations échouent est arrêté. Cette liste ne désinstalle jamais rien (voir « Apps à retirer »). Silencieux avec Knox, sinon Android demande à l'utilisateur.",
       "add": "Ajouter une app obligatoire",
       "none": "Aucune app obligatoire.",
       "pickTitle": "Choisir un paquet",
@@ -7889,6 +7894,8 @@
       "toConfirm": "À confirmer",
       "toConfirmHint": "Confirmez-le d'abord dans la page Paquets de l'agent Android",
       "alreadyRequired": "Déjà obligatoire",
+      "toRemove": "À retirer dans cette politique",
+      "alsoRemoved": "Cette politique inscrit aussi ce paquet dans « Apps à retirer » : retirez-le de cette liste, sinon la politique est refusée.",
       "packageMissing": "Paquet introuvable",
       "changeVersion": "Changer de version",
       "mode": "Mode",
@@ -7936,6 +7943,54 @@
         "appsLimited": "Le profil de confidentialité de ce tenant limite l'inventaire des apps aux apps gérées : une app absente ne prouve rien, donc rien n'est installé tant qu'il reste sur « apps gérées seulement ».",
         "restrictedAll": "La matrice de restrictions de ce tenant demande une personne sur legacy_agent.apps : aucune app obligatoire n'est installée automatiquement.",
         "restrictedPartial": "La matrice de restrictions de ce tenant demande une personne sur legacy_agent.apps pour certains appareils ou groupes : les apps obligatoires ne leur sont pas installées automatiquement."
+      }
+    },
+    "removedApps": {
+      "intro": "Le serveur désinstalle ces apps des appareils de la politique où le dernier inventaire les montre (app.uninstall), avec les garde-fous des apps obligatoires et son propre rythme (au plus 50 par tenant toutes les 10 minutes et 50 en cours à la fois) ; silencieux avec Knox, sinon Android demande à l'utilisateur. À distance, une app système n'est jamais retirée (voir la liste Knox des apps désactivées). Au banc, la station retire ces paquets par ADB avant d'installer, apps système comprises (pour l'utilisateur de l'appareil) : n'inscrivez un paquet système que si le banc doit le retirer. Une app qu'un appareil doit avoir (obligatoire par une autre politique ou le catalogue) n'est jamais retirée.",
+      "add": "Ajouter une app à retirer",
+      "none": "Aucune app à retirer.",
+      "package": "Paquet",
+      "packageInvalid": "Un nom de paquet Android, par exemple com.example.app.",
+      "packageReserved": "Ce paquet n'est jamais retiré : l'agent, le système, Knox, Paramètres, ou une app du kiosque.",
+      "alsoRequired": "Cette politique rend cette app obligatoire : retirez-la d'abord des apps obligatoires.",
+      "already": "Déjà dans la liste.",
+      "requiredBadge": "Aussi obligatoire",
+      "uninstallBlocked": "Cette politique bloque la désinstallation de ce paquet (Knox) : retirez-le d'abord de cette liste.",
+      "full": "64 apps au plus.",
+      "suggestions": "Paquets de ce tenant",
+      "states": {
+        "absent": "Absente",
+        "queued": "Désinstallation en file",
+        "awaiting_inventory": "Désinstallée, en attente de l'inventaire",
+        "due": "En attente de son tour",
+        "backoff": "Nouvel essai plus tard",
+        "failed": "En échec",
+        "skipped": "Mise de côté"
+      },
+      "reasons": {
+        "required": "Obligatoire sur cet appareil : conservée",
+        "system_app": "App système : laissée au banc et à Knox",
+        "protected": "Paquet jamais retiré",
+        "install_open": "Une installation de cette app est en cours",
+        "inventory_limited": "Inventaire limité aux apps gérées : son absence ne prouve rien",
+        "uninstall_blocked": "Désinstallation bloquée par Knox sur cet appareil",
+        "no_inventory": "Pas encore d'inventaire",
+        "frozen": "Tenant gelé",
+        "restricted": "Restreint par la matrice (legacy_agent.apps)",
+        "admin_inactive": "Administrateur de l'appareil inactif",
+        "no_contact": "Aucun contact depuis 24 heures",
+        "stale_inventory": "Inventaire trop ancien : un nouveau est demandé",
+        "not_applicable": "Non applicable"
+      },
+      "device": {
+        "title": "Apps à retirer",
+        "system": "App système",
+        "hint": "Retirées par le serveur quand l'inventaire montre l'app ; une app système est laissée à la station de banc et à la liste Knox des apps désactivées, une app obligatoire sur cet appareil est conservée."
+      },
+      "tenant": {
+        "appsLimited": "Le profil de confidentialité de ce tenant limite l'inventaire des apps aux apps gérées : une app que le serveur n'a pas installée n'est pas vue, elle n'est donc pas retirée à distance tant que le profil est sur « apps gérées seulement » (la station de banc la retire quand même).",
+        "restrictedAll": "La matrice de restrictions de ce tenant demande une personne sur legacy_agent.apps : aucune app n'est retirée automatiquement.",
+        "restrictedPartial": "La matrice de restrictions de ce tenant demande une personne sur legacy_agent.apps pour certains appareils ou groupes : aucune app ne leur est retirée automatiquement."
       }
     },
     "screenLock": {
@@ -8009,6 +8064,17 @@
       "app_signer_mismatch": "App signée par un autre certificat",
       "app_install_failed": "Installation de l'app échouée",
       "app_unavailable": "App plus disponible",
+      "app_removed": "App à retirer désinstallée",
+      "app_removed_for_user": "App système retirée pour l'utilisateur",
+      "app_remove_failed": "App à retirer non désinstallée : refus d'Android",
+      "app_remove_protected": "App conservée : le banc ne retire jamais ce paquet",
+      "app_remove_admin": "App conservée : propriétaire ou administrateur de l'appareil",
+      "app_remove_required": "App conservée : elle est aussi obligatoire",
+      "apps_removed": "Apps à retirer désinstallées",
+      "apps_remove_partial": "Des apps à retirer sont encore sur l'appareil",
+      "apps_installed": "Apps obligatoires installées",
+      "apps_partial": "Des apps obligatoires n'ont pas été installées",
+      "apps_none": "Aucune app à installer",
       "device_not_found": "Aucun appareil des cibles de la station ne correspond",
       "identity_ambiguous": "Plusieurs appareils correspondent à cette identité",
       "account_app_disabled": "Appli des comptes désactivée un instant",

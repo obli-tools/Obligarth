@@ -423,12 +423,23 @@ function completeAppsButton() {
 function renderCompleteApps(c) {
   return '<div class="row">' + completeAppsButton() + '<span class="muted">' + esc(t('bench.cards.completeAppsHelp') || 'Phone already enrolled: install the apps its policy requires.') + '</span></div>';
 }
+// 1.0.15, « apps à retirer »: the packages removed before the installs, those Android kept (a reservation), those the
+// station never removes.
+function renderRemoved(a) {
+  const names = (list, cls) => '<ul class="names">' + list.map((n) => '<li><span class="' + cls + '">' + esc(n) + '</span></li>').join('') + '</ul>';
+  let h = '';
+  if (a.removing) h += '<div class="muted">' + esc(t('bench.cards.appsRemoving', { name: a.removing }) || a.removing) + '</div>';
+  if (a.removed) h += '<div class="muted">' + esc(t('bench.cards.appsRemoved', { count: a.removed }) || (a.removed + ' removed')) + '</div>';
+  if (a.removeFailed && a.removeFailed.length) h += '<div class="muted">' + esc(t('bench.cards.appsRemoveFailedTitle') || 'Not removed:') + '</div>' + names(a.removeFailed, 't-bad');
+  if (a.removeKept && a.removeKept.length) h += '<div class="muted">' + esc(t('bench.cards.appsRemoveKeptTitle') || 'Never removed by the bench:') + '</div>' + names(a.removeKept, 'muted');
+  return h;
+}
 function renderApps(c) {
   const a = c.apps;
   if (!a) return '';
   if (a.unsupported) return '<div class="muted">' + esc(t('bench.cards.appsUnsupported') || 'Apps skipped: this server does not install apps at the bench.') + '</div>';
-  if (a.total === 0) return a.state === 'done' ? '<div class="muted">' + esc(t('bench.cards.appsNone') || 'No required app to install.') + '</div>' : '';
-  let h = '<div><strong>' + esc(t('bench.cards.apps', { installed: a.installed, total: a.total }) || ('Apps ' + a.installed + '/' + a.total)) + '</strong>';
+  if (a.total === 0) return renderRemoved(a) + (a.state === 'done' ? '<div class="muted">' + esc(t('bench.cards.appsNone') || 'No required app to install.') + '</div>' : '');
+  let h = renderRemoved(a) + '<div><strong>' + esc(t('bench.cards.apps', { installed: a.installed, total: a.total }) || ('Apps ' + a.installed + '/' + a.total)) + '</strong>';
   if (a.current) h += ' <span class="muted">' + esc(t('bench.cards.appsInstalling', { name: a.current, done: a.done + 1, total: a.total }) || a.current) + '</span>';
   h += '</div>';
   if (a.failed.length) {
@@ -438,6 +449,10 @@ function renderApps(c) {
   return h;
 }
 function completedText(c) {
+  const left = c.apps && c.apps.removeFailed ? c.apps.removeFailed.length : 0;
+  return completedBase(c) + (left ? ' ' + (t('bench.cards.completedRemoveReserved', { count: left }) || (left + ' app(s) to remove still there.')) : '');
+}
+function completedBase(c) {
   const failed = c.apps && !c.apps.unsupported ? c.apps.failed.length : 0;
   if (c.kind === 'apps') {
     return failed ? (t('bench.cards.completedAppsReserved', { count: failed }) || 'Done with reservations.') : (t('bench.cards.completedApps') || 'Done: the required apps are installed.');

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Download, FileText, KeyRound, LayoutGrid, Package, ShieldBan, ShieldCheck, Trash2, Wifi } from 'lucide-react';
+import { Download, FileText, KeyRound, LayoutGrid, Package, PackageX, ShieldBan, ShieldCheck, Trash2, Wifi } from 'lucide-react';
 import type { LegacyAgentPolicySection as Section, PolicyValidationIssue } from '@obligarth/shared';
 import { Button } from '@/components/common/Button';
 import { SegmentedTabs, type SegmentedTab } from '@/components/common/SegmentedTabs';
@@ -10,6 +10,7 @@ import { FilesPanel } from './FilesPanel';
 import { KioskPanel } from './KioskPanel';
 import type { MobiControlImportResult } from './MobiControlImportDialog';
 import { PermissionGrantsPanel } from './PermissionGrantsPanel';
+import { RemovedAppsPanel } from './RemovedAppsPanel';
 import { RequiredAppsPanel } from './RequiredAppsPanel';
 import { RestrictionsPanel } from './RestrictionsPanel';
 import { ScreenLockPanel } from './ScreenLockPanel';
@@ -23,9 +24,11 @@ import { IssueList, useStoreFiles } from './ui';
 // of the channel legacy_agent with an agent 1.3.0 or later; an older agent ignores it. Secrets are typed write-only and
 // moved to the vault at the save; the server validates everything (issues of the pseudo item 'legacyAgent').
 // The required apps (requiredApps, agent:requiredApp[<package>]) are server-side only: never sent to the agent, the job
-// legacy-agent.required-apps queues app.install from the tenant's confirmed packages where an app is missing.
+// legacy-agent.required-apps queues app.install from the tenant's confirmed packages where an app is missing. The apps
+// to remove (removedApps, agent:removedApp[<package>]) are server-side only too: the same job queues app.uninstall where
+// the inventory shows one, the bench station removes them by ADB; an app required on a device is never removed.
 
-type Tab = 'files' | 'wifi' | 'kiosk' | 'restrictions' | 'certs' | 'appConfigs' | 'permissionGrants' | 'requiredApps';
+type Tab = 'files' | 'wifi' | 'kiosk' | 'restrictions' | 'certs' | 'appConfigs' | 'permissionGrants' | 'requiredApps' | 'removedApps';
 
 /** A section without any content is dropped from the version. */
 function compact(s: Section): Section | undefined {
@@ -41,6 +44,7 @@ function compact(s: Section): Section | undefined {
   if (s.screenLock?.pinTemplate) out.screenLock = s.screenLock;
   if (s.permissionGrants?.length) out.permissionGrants = s.permissionGrants;
   if (s.requiredApps?.length) out.requiredApps = s.requiredApps;
+  if (s.removedApps?.length) out.removedApps = s.removedApps;
   // Lot BANC (D16): the confirmation of a restriction that cuts ADB, kept only while that restriction is set.
   if (out.knox?.usbDebugging === false && s.confirmBenchLockout === true) out.confirmBenchLockout = true;
   return Object.keys(out).length ? out : undefined;
@@ -56,7 +60,7 @@ export function LegacyAgentPolicySection({ section, editable, issues, onChange }
   const s = section ?? {};
   const set = (patch: Partial<Section>) => onChange(compact({ ...s, ...patch }));
   const under = (prefix: string) => issues.filter((i) => i.path === prefix || i.path.startsWith(`${prefix}.`) || i.path.startsWith(`${prefix}[`));
-  const loose = issues.filter((i) => !/^(files|wifi|wifiRemove|kiosk|dpm|knox|certs|appConfigs|screenLock|permissionGrants|requiredApps|confirmBenchLockout)([.[]|$)/.test(i.path));
+  const loose = issues.filter((i) => !/^(files|wifi|wifiRemove|kiosk|dpm|knox|certs|appConfigs|screenLock|permissionGrants|requiredApps|removedApps|confirmBenchLockout)([.[]|$)/.test(i.path));
 
   if (!section && !present) {
     if (!editable) return null;
@@ -67,6 +71,9 @@ export function LegacyAgentPolicySection({ section, editable, issues, onChange }
     );
   }
 
+  // The Knox list uninstallBlocked of the section (package names): an app to remove cannot be one of them.
+  const rawBlocked: unknown = s.knox?.uninstallBlocked;
+  const knoxBlocked = Array.isArray(rawBlocked) ? rawBlocked.filter((p): p is string => typeof p === 'string') : [];
   const count = (n: number) => (n > 0 ? <span className="min-w-5 rounded-full bg-accent/15 px-1.5 text-[11px] leading-5 text-accent tabular-nums">{n}</span> : undefined);
   const tabs: Array<SegmentedTab<Tab>> = [
     { id: 'files', label: t('legacyAgentPolicy.tabs.files') || 'Files', icon: <FileText size={14} />, badge: count(s.files?.length ?? 0) },
@@ -78,6 +85,7 @@ export function LegacyAgentPolicySection({ section, editable, issues, onChange }
     { id: 'appConfigs', label: t('legacyAgentPolicy.tabs.appConfigs') || 'App configuration', icon: <Package size={14} />, badge: count(s.appConfigs?.length ?? 0) },
     { id: 'permissionGrants', label: t('legacyAgentPolicy.tabs.permissionGrants') || 'Permissions', icon: <ShieldCheck size={14} />, badge: count(s.permissionGrants?.length ?? 0) },
     { id: 'requiredApps', label: t('legacyAgentPolicy.tabs.requiredApps') || 'Required apps', icon: <Download size={14} />, badge: count(s.requiredApps?.length ?? 0) },
+    { id: 'removedApps', label: t('legacyAgentPolicy.tabs.removedApps') || 'Apps to remove', icon: <PackageX size={14} />, badge: count(s.removedApps?.length ?? 0) },
   ];
   const mergeImport = (r: MobiControlImportResult) => {
     const wifi = [...(s.wifi ?? [])];
@@ -118,7 +126,14 @@ export function LegacyAgentPolicySection({ section, editable, issues, onChange }
       {tab === 'certs' && <CertsPanel certs={s.certs ?? []} editable={editable} issues={under('certs')} onChange={(certs) => set({ certs })} />}
       {tab === 'appConfigs' && <AppConfigPanel items={s.appConfigs ?? []} editable={editable} issues={under('appConfigs')} onChange={(appConfigs) => set({ appConfigs })} />}
       {tab === 'permissionGrants' && <PermissionGrantsPanel items={s.permissionGrants ?? []} editable={editable} issues={under('permissionGrants')} onChange={(permissionGrants) => set({ permissionGrants })} />}
-      {tab === 'requiredApps' && <RequiredAppsPanel items={s.requiredApps ?? []} editable={editable} issues={under('requiredApps')} onChange={(requiredApps) => set({ requiredApps })} />}
+      {tab === 'requiredApps' && (
+        <RequiredAppsPanel items={s.requiredApps ?? []} removed={s.removedApps ?? []} editable={editable} issues={under('requiredApps')}
+          onChange={(requiredApps) => set({ requiredApps })} />
+      )}
+      {tab === 'removedApps' && (
+        <RemovedAppsPanel items={s.removedApps ?? []} required={s.requiredApps ?? []} uninstallBlocked={knoxBlocked} kiosk={s.kiosk}
+          editable={editable} issues={under('removedApps')} onChange={(removedApps) => set({ removedApps })} />
+      )}
     </section>
   );
 }

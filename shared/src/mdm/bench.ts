@@ -322,6 +322,20 @@ export interface BenchRequiredAppView {
 }
 
 /**
+ * The body of GET /api/bench/v1/provisionings/:id/apps. `data` stays the list of the apps to install (a station before
+ * 1.0.15 reads nothing else); `removedApps`, beside it, names the packages the station removes by ADB BEFORE any install:
+ * the effective agent:removedApp[<package>] of the device, without those it must also have (agent:requiredApp[…]:
+ * required wins), the packages the server never removes (isReservedRemovedAppPackage, the tiles of its effective kiosk)
+ * and, as for the installs, nothing for a frozen tenant or a device the restrictions matrix holds. Sorted. Absent from a
+ * server before the field: nothing to remove.
+ */
+export interface BenchAppsListAnswer {
+  success: true;
+  data: BenchRequiredAppView[];
+  removedApps?: string[];
+}
+
+/**
  * A runtime permission the bench station applies by ADB (`pm grant` / `pm revoke`) after the apps: the grants of the
  * policies of the device (agent:grant[<package>/<permission>]), whatever its role. 'default' is left to the agent (an
  * owner resets it; ADB cannot).

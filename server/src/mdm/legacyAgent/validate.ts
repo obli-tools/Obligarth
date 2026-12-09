@@ -2,8 +2,8 @@ import { X509Certificate } from 'node:crypto';
 import {
   AGENT_DPM_FIELDS, AGENT_KIOSK_BLOCK_KEYS, AGENT_PERMISSION_GRANT_STATES, AGENT_REQUIRED_APP_MODES, AGENT_KNOX_FIELDS, AGENT_SECRET_PURPOSES, AGENT_WIPE_KEY, LEGACY_AGENT_POLICY_LIMITS as L,
   LEGACY_AGENT_SECTION_ITEM, agentPathKey, isAgentFilePath, isAgentPackageName, isAgentTemplateVariable, isAgentTileUrl,
-  isIntentUriWellFormed, isOwnAgentPackage, isReservedKnoxListPackage, isSecretRef, isSecretValue, isUnsafeIntentUri, isValidSsid,
-  normalizeIntentUri, variablesInString,
+  isIntentUriWellFormed, isOwnAgentPackage, isReservedKnoxListPackage, isReservedRemovedAppPackage, isSecretRef, isSecretValue, isUnsafeIntentUri, isValidSsid,
+  kioskTilePackages, normalizeIntentUri, variablesInString,
   type LegacyAgentPolicySection, type PolicyValidationCode,
 } from '@obligarth/shared';
 
@@ -14,7 +14,9 @@ import {
 // managed configuration of apps (agent 1.4.2, lot P1-QR §6 ter), the screen lock PIN
 // (agent 1.5.3, a template of digits and variables), the required apps
 // (server-side only: packages of the tenant's store, returned in packageRefs for
-// the caller to check: missingPackages).
+// the caller to check: missingPackages), the apps to remove (server-side only:
+// package names, never a reserved one, never one the section also requires or
+// whose uninstall its Knox list blocks; the list binds the section to its tenant).
 // Pure (it mirrors android/validate.ts): unknown keys and wrong types refused,
 // variables only in the text of a file template and in the templates of a
 // managed configuration ({{device.custom.<name>}} admitted there), secret slots as vault references or typed values (moved to
@@ -509,7 +511,7 @@ export function validateLegacyAgentSection(raw: unknown, o: LegacyAgentValidatio
     section: x.issues.length ? null : normalise(raw as LegacyAgentPolicySection),
   });
   if (!isObj(raw)) { x.add([], 'invalid_content'); return done([]); }
-  x.keys(raw, ['files', 'wifi', 'wifiRemove', 'kiosk', 'dpm', 'knox', 'certs', 'appConfigs', 'screenLock', 'permissionGrants', 'confirmBenchLockout', 'requiredApps'], []);
+  x.keys(raw, ['files', 'wifi', 'wifiRemove', 'kiosk', 'dpm', 'knox', 'certs', 'appConfigs', 'screenLock', 'permissionGrants', 'confirmBenchLockout', 'requiredApps', 'removedApps'], []);
   noVariables(x, raw, []);
   // Lot BANC (D16, §7.3): Knox usbDebugging=false cuts ADB, hence the bench station: never without an explicit
   // confirmation stored with the section. A policy published before keeps being delivered (the publication and the
@@ -527,6 +529,7 @@ export function validateLegacyAgentSection(raw: unknown, o: LegacyAgentValidatio
   if (raw.screenLock !== undefined) validateScreenLock(x, raw.screenLock);
   if (raw.permissionGrants !== undefined) validatePermissionGrants(x, raw.permissionGrants);
   if (raw.requiredApps !== undefined) validateRequiredApps(x, raw.requiredApps);
+  if (raw.removedApps !== undefined) validateRemovedApps(x, raw.removedApps, raw.kiosk, raw.requiredApps, raw.knox);
   return done(wipe);
 }
 
@@ -557,6 +560,42 @@ function validateRequiredApps(x: Ctx, raw: unknown): void {
     if (x.issues.length === before && typeof packageName === 'string' && typeof packageId === 'string') {
       x.packageRefs.push({ path: pathText([...at, 'packageId']), packageId: packageId.toLowerCase(), packageName });
     }
+  });
+}
+
+/**
+ * The apps to remove (server-side only, never sent to the agent): 64 package names at most, one per package
+ * (case-insensitive), never a package the server must not remove (isReservedRemovedAppPackage: the agent, android,
+ * Knox, Settings, the packages the tiles of the section's enabled kiosk launch), never one the same section requires
+ * (requiredApps, case-insensitive), never one its own Knox list uninstallBlocked holds (the uninstall would fail on
+ * every Knox device, case-insensitive). Between two policies nothing is refused here: on a device, required wins and a
+ * package its Knox list holds is left alone (legacyAgent/removedApps.ts). A non-empty list binds the section to its
+ * tenant, as requiredApps: the job, the device page and the bench read the policies of the device's tenant only, a
+ * list shared from the master's library would be resolved and shown but never applied.
+ */
+function validateRemovedApps(x: Ctx, raw: unknown, kiosk: unknown, requiredApps: unknown, knox: unknown): void {
+  if (!Array.isArray(raw)) { x.add(['removedApps'], 'type_mismatch'); return; }
+  if (raw.length > L.removedApps) { x.add(['removedApps'], 'too_many_removed_apps'); return; }
+  if (raw.length > 0) x.tenantBound = true;
+  const blocked = new Set<string>();
+  if (isObj(knox) && Array.isArray(knox.uninstallBlocked)) {
+    for (const p of knox.uninstallBlocked) if (typeof p === 'string') blocked.add(p.toLowerCase());
+  }
+  const kioskEnabled = isObj(kiosk) && kiosk.enabled === true;
+  const tilePackages = kioskTilePackages(kiosk);
+  const required = new Set<string>();
+  if (Array.isArray(requiredApps)) {
+    for (const r of requiredApps) if (isObj(r) && typeof r.packageName === 'string') required.add(r.packageName.toLowerCase());
+  }
+  const seen = new Set<string>();
+  raw.forEach((p, i) => {
+    const at: Array<string | number> = ['removedApps', i];
+    if (!isAgentPackageName(p)) x.add(at, 'package_invalid');
+    else if (isReservedRemovedAppPackage(p, { kioskEnabled, tilePackages })) x.add(at, 'package_reserved');
+    else if (required.has(p.toLowerCase())) x.add(at, 'package_required_and_removed');
+    else if (blocked.has(p.toLowerCase())) x.add(at, 'package_uninstall_blocked');
+    else if (seen.has(p.toLowerCase())) x.add(at, 'duplicate_value');
+    else seen.add(p.toLowerCase());
   });
 }
 

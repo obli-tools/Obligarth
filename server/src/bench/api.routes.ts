@@ -1,7 +1,7 @@
 import { createReadStream } from 'node:fs';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
-import { BENCH_LIMITS, MASTER_TENANT_ID } from '@obligarth/shared';
+import { BENCH_LIMITS, MASTER_TENANT_ID, type BenchAppsListAnswer } from '@obligarth/shared';
 import { audit } from '../audit';
 import { originOfRequest } from '../audit/actor';
 import { AppError } from '../middleware/errorHandler';
@@ -231,8 +231,9 @@ export function createBenchStationRouter(): Router {
 
   v1.get('/provisionings/:id/apps', wrap(async (req, res) => {
     const s = assertApprovedBenchStation(req);
-    const { items } = await provisioningApps(s, String(req.params.id).toLowerCase());
-    res.json({ success: true, data: items });
+    // `data` stays the list a station before 1.0.15 reads; removedApps beside it (BenchAppsListAnswer).
+    const { items, removedApps } = await provisioningApps(s, String(req.params.id).toLowerCase());
+    res.json({ success: true, data: items, removedApps } satisfies BenchAppsListAnswer);
   }));
 
   v1.get('/provisionings/:id/grants', wrap(async (req, res) => {

@@ -62,6 +62,9 @@ export const LEGACY_AGENT_POLICY_LIMITS = {
   appConfigTotalBytes: 64 * 1024,
   /** The required apps of a section (server-side only, installed by the job legacy-agent.required-apps). */
   requiredApps: 32,
+  /** The apps to remove of a section (server-side only: package names, uninstalled by the job legacy-agent.required-apps
+   *  and by the bench station). */
+  removedApps: 64,
   /** The screen lock PIN (agent:screenLock, agent 1.5.3): the characters of its template (digits and {{variables}}
    *  only) and the PIN it renders for a device. */
   screenLockTemplateMax: 64,
@@ -75,7 +78,7 @@ export const LEGACY_AGENT_POLICY_LIMITS = {
 
 // ── Setting keys (one per inheritable unit) ──────────────────────────────────
 
-export type AgentKeyFamily = 'file' | 'wifi' | 'wifi.remove' | 'kiosk' | 'dpm' | 'knox' | 'cert' | 'appconfig' | 'requiredApp' | 'screenLock' | 'grant';
+export type AgentKeyFamily = 'file' | 'wifi' | 'wifi.remove' | 'kiosk' | 'dpm' | 'knox' | 'cert' | 'appconfig' | 'requiredApp' | 'removedApp' | 'screenLock' | 'grant';
 
 export const agentFileKey = (id: string): string => `agent:file[${id}]`;
 export const agentWifiKey = (ssid: string): string => `agent:wifi[${ssid}]`;
@@ -93,6 +96,10 @@ export const agentAppConfigKey = (id: string): string => `${AGENT_APPCONFIG_KEY_
 /** The prefix of a required app (agent:requiredApp[<package>]): resolved like the others, never sent to the agent. */
 export const AGENT_REQUIRED_APP_KEY_PREFIX = 'agent:requiredApp[';
 export const agentRequiredAppKey = (pkg: string): string => `agent:requiredApp[${pkg}]`;
+/** The prefix of an app to remove (agent:removedApp[<package>], its value true): resolved like the others, never sent to
+ *  the agent; the server queues app.uninstall where the inventory shows it (legacyAgent/removedApps.ts). */
+export const AGENT_REMOVED_APP_KEY_PREFIX = 'agent:removedApp[';
+export const agentRemovedAppKey = (pkg: string): string => `agent:removedApp[${pkg}]`;
 /** A runtime permission grant (agent 1.4.0, owner of the device; the bench station applies it by ADB in any mode). */
 export const AGENT_GRANT_KEY_PREFIX = 'agent:grant[';
 export const agentGrantKey = (pkg: string, permission: string): string => `agent:grant[${pkg}/${permission}]`;
@@ -111,7 +118,7 @@ export function parseAgentKey(key: string): { family: AgentKeyFamily; instance?:
   if (rest === 'screenLock') return { family: 'screenLock' };
   const app = /^appconfig:(.+)$/s.exec(rest);
   if (app) return { family: 'appconfig', instance: app[1] };
-  const inst = /^(file|wifi\.remove|wifi|cert|requiredApp|grant)\[(.+)\]$/s.exec(rest);
+  const inst = /^(file|wifi\.remove|wifi|cert|requiredApp|removedApp|grant)\[(.+)\]$/s.exec(rest);
   if (inst) return { family: inst[1] as AgentKeyFamily, instance: inst[2] };
   const fld = /^(dpm|knox)\.([A-Za-z][A-Za-z0-9]{0,63})$/.exec(rest);
   if (fld) return { family: fld[1] as AgentKeyFamily, field: fld[2] };
@@ -120,9 +127,10 @@ export function parseAgentKey(key: string): { family: AgentKeyFamily; instance?:
 
 /**
  * The families resolved like the others (inheritance, priorities, exclusions, impact preview) but never compiled into
- * agent:policy: the server acts on them itself (the required apps, installed by the job legacy-agent.required-apps).
+ * agent:policy: the server acts on them itself (the required apps, installed by the job legacy-agent.required-apps; the
+ * apps to remove, uninstalled by the same job).
  */
-export const AGENT_SERVER_ONLY_FAMILIES: readonly AgentKeyFamily[] = ['requiredApp'];
+export const AGENT_SERVER_ONLY_FAMILIES: readonly AgentKeyFamily[] = ['requiredApp', 'removedApp'];
 export const isServerOnlyAgentKey = (key: string): boolean => {
   const p = parseAgentKey(key);
   return !!p && AGENT_SERVER_ONLY_FAMILIES.includes(p.family);
@@ -151,6 +159,28 @@ export function isReservedKnoxListPackage(pkg: string,
   if (p === 'com.android.settings' && !ctx.kioskEnabled) return true;
   if ((ctx.list ?? 'disabledApps') === 'disabledApps' && ctx.tilePackages.some((t) => t.toLowerCase() === p)) return true;
   return false;
+}
+
+/** The packages the tiles of a kiosk launch (a tile of type app, the browser a tile of type url names). */
+export function kioskTilePackages(kiosk: unknown): string[] {
+  const out: string[] = [];
+  const tiles = kiosk && typeof kiosk === 'object' ? (kiosk as { tiles?: unknown }).tiles : null;
+  if (!Array.isArray(tiles)) return out;
+  for (const t of tiles) {
+    const a = t && typeof t === 'object' ? (t as { action?: unknown }).action : null;
+    const pkg = a && typeof a === 'object' ? (a as { package?: unknown }).package : null;
+    if (typeof pkg === 'string') out.push(pkg);
+  }
+  return out;
+}
+
+/**
+ * A package the list removedApps must not name, and that the server never uninstalls for it (the rule of the Knox list
+ * disabledApps, isReservedKnoxListPackage): the agent, the system ('android'), Knox itself, the Settings app (always: a
+ * removal is not undone by leaving the kiosk), and the packages the tiles of an ENABLED kiosk launch.
+ */
+export function isReservedRemovedAppPackage(pkg: string, ctx: { kioskEnabled: boolean; tilePackages: readonly string[] }): boolean {
+  return isReservedKnoxListPackage(pkg, { kioskEnabled: false, tilePackages: ctx.kioskEnabled ? ctx.tilePackages : [], list: 'disabledApps' });
 }
 
 // ── File paths (§4.3; mirrored by the agent's PathRules.kt) ──────────────────
@@ -453,6 +483,11 @@ export interface LegacyAgentPolicySection {
   /** The required apps: server-side only (agent:requiredApp[<package>]), never sent to the agent; the job
    *  legacy-agent.required-apps queues app.install where they are missing. */
   requiredApps?: AgentRequiredApp[];
+  /** The apps to remove (package names): server-side only (agent:removedApp[<package>]), never sent to the agent; the
+   *  job legacy-agent.required-apps queues app.uninstall where the inventory shows one that is not a system app, and the
+   *  bench station removes them by ADB before it installs. A package a device must also have (agent:requiredApp[…], from
+   *  another policy or the catalog) is never removed: required wins. */
+  removedApps?: string[];
 }
 
 /** The purposes of the vault secrets of the section. */
@@ -611,10 +646,42 @@ export interface LegacyAgentRequiredAppView {
   app?: { id: number; name: string } | null;
 }
 
+// ── Apps to remove: the console view (server-side state, computed on read) ──
+
+export const LEGACY_AGENT_REMOVED_APP_STATES = ['absent', 'queued', 'awaiting_inventory', 'due', 'backoff', 'failed', 'skipped'] as const;
+export type LegacyAgentRemovedAppState = typeof LEGACY_AGENT_REMOVED_APP_STATES[number];
+/** Why an app to remove is set aside: required too (required wins), a system app (the agent cannot uninstall it: Knox
+ *  disabledApps or the bench), a package the server never removes, one the device's Knox list uninstallBlocked holds, an
+ *  install of it open, an inventory limited to the managed apps that does not show it (its absence proves nothing), and
+ *  the reasons of the installs. */
+export const LEGACY_AGENT_REMOVED_APP_REASONS = ['required', 'system_app', 'protected', 'uninstall_blocked', 'install_open', 'no_inventory',
+  'inventory_limited', 'frozen', 'restricted', 'admin_inactive', 'no_contact', 'stale_inventory', 'not_applicable'] as const;
+export type LegacyAgentRemovedAppReason = typeof LEGACY_AGENT_REMOVED_APP_REASONS[number];
+
+/** The state of one app to remove on one device. */
+export interface LegacyAgentRemovedAppView {
+  packageName: string;
+  policy: { id: number; name: string; version: number } | null;
+  /** The app in the last inventory (null: not there). */
+  installed: { versionCode: string | null; versionName: string | null; label: string | null; system: boolean } | null;
+  state: LegacyAgentRemovedAppState;
+  reason: LegacyAgentRemovedAppReason | null;
+  /** The unavailable reason of the resolution (state skipped, reason not_applicable). */
+  detail: string | null;
+  /** The failed uninstalls of the job for this package. */
+  attempts: number;
+  maxAttempts: number;
+  lastAttempt: { commandId: string; state: LegacyAgentCommandState; resultCode: string | null; at: string } | null;
+  openCommandId: string | null;
+  nextAttemptAt: string | null;
+}
+
 export interface LegacyAgentRequiredAppsView {
   deviceId: number;
   evaluatedAt: string;
   /** The installs the job queues at most per tenant and per window. */
   perRunLimit: number;
   items: LegacyAgentRequiredAppView[];
+  /** The apps to remove of the device's policies and their state (absent from a server before removedApps). */
+  removed?: LegacyAgentRemovedAppView[];
 }

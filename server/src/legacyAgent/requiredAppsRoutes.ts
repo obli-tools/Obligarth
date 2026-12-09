@@ -17,7 +17,9 @@ import { deviceOf, wrap } from './routes';
 //                                      restrictions matrix legacy_agent.apps):
 //                                      any member, as the reads of a policy
 //   GET /devices/:id/required-apps     the required apps of a device and their
-//                                      state, computed as the job decides them
+//                                      state, computed as the job decides them,
+//                                      and in `removed` the apps to remove of its
+//                                      policies and theirs (removedApps.ts)
 //                                      (the visibility of the device, as
 //                                      /devices/:id/policy); 404 for a device
 //                                      that is not a bridge device

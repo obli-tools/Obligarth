@@ -7,7 +7,7 @@ import {
 } from '../../../shared/src/mdm/bench';
 import {
   AGENT_ADMIN, AGENT_PACKAGE, BENCH_AUTHORITY, identityOf, isAgentAdmin, isKnownMdm, isProtectedPackage, parseAccounts, parseBenchLogLine,
-  parsePackageList, parsePmUninstall,
+  isNeverRemovedPackage, parsePackageList, parsePmUninstall, parseResolvedActivity,
   parseContentCall, parseDumpsysDevicePolicy, parseDumpsysVersion, parseGetprop, parseHiddenMarker, parseInstall, parseListOwners,
   parsePmNewState, parsePmPath, parsePmVersion, parseSetActiveAdmin, parseSetDeviceOwner, parseSetting, parseUsers,
   type AccountsReading, type BenchAnswer, type DeviceIdentity, type PolicyReading,
@@ -34,6 +34,16 @@ import { ensureAppApk, ensureServedApk, signerOfApk, type ServedAgent } from './
  * SHA-256, signer when the store knows it) before its install. A failed app stops neither the others nor the
  * finalization: the outcome stays completed, « with reservations » on the card. A server without these routes (older
  * than lot BANC-A): the step is skipped, without error.
+ *
+ * 1.0.15, « apps à retirer »: BEFORE any install, the step removes the packages the same answer names beside its list
+ * (`removedApps`: the effective agent:removedApp[…] of the device, required wins, decided by the server). One still
+ * installed for user 0: `pm uninstall <package>`, then `pm uninstall --user 0 <package>` when Android refuses (a system
+ * app) or leaves it (a system app whose update only went). Never the agent, a package the station never removes
+ * (isNeverRemovedPackage: those it protects and the parts of the platform a device does not work without), the device
+ * owner, an active administrator, the current HOME activity, an app of the install list. A package absent for user 0
+ * is nothing to do (idempotent, nothing journaled); a refusal stops neither the others, nor the installs, nor the
+ * finalization (« with reservations »). The journal groups the packages by result (one entry per code, 16 names each).
+ * A server without the field: nothing to remove.
  *
  * Every step is idempotent and checks its precondition again before acting; a step whose effect has gone (an agent
  * uninstalled meanwhile, the owner lost) is played again. The card's state lives in memory AND can be derived from the
@@ -106,6 +116,26 @@ export interface AppsView {
   failed: Array<{ name: string; code: BenchAppResultCode }>;
   /** The server has no such routes (older than lot BANC-A): the step was skipped. */
   unsupported: boolean;
+  /** 1.0.15, the packages to remove before the installs: how many are gone, the one being removed, those Android kept
+   *  (a reservation) and those the station never removes (said on the card, no reservation). Package names. */
+  removed: number;
+  removing: string | null;
+  removeFailed: string[];
+  removeKept: string[];
+}
+
+/** The result of one package to remove (1.0.15; the code of the entry of the step apps that names it, detail: { packages }):
+ *  removed (`pm uninstall`), removed for user 0 (a system app), refused by Android, or never removed by the station (a
+ *  protected package or the agent / the device owner or an active administrator / an app of the install list). */
+export type AppRemoveCode = 'app_removed' | 'app_removed_for_user' | 'app_remove_failed' | 'app_remove_protected' | 'app_remove_admin'
+  | 'app_remove_required';
+/** The packages removed in one pass, at most (a policy lists 64 at most). */
+const REMOVE_MAX = 64;
+/** The package names of one journal entry, at most (the bound of detail.packages of the route). */
+const REMOVE_ENTRY_PACKAGES = 16;
+
+function appsView(state: AppsView['state'], unsupported = false): AppsView {
+  return { state, total: 0, done: 0, installed: 0, current: null, failed: [], unsupported, removed: 0, removing: null, removeFailed: [], removeKept: [] };
 }
 
 /** The steps a « compléter les apps » does not play (the device is enrolled already, its role is kept). */
@@ -253,6 +283,9 @@ export class ProvisionRun {
   appsProof: { serialPairs: number; androidId: 'matched' | 'not_comparable' } | null = null;
   /** The result of each app in THIS run (by packageId): an app installed is not installed again when the step resumes. */
   private readonly appResults = new Map<string, BenchAppResultCode>();
+  /** 1.0.15: the result of each package to remove in THIS run (by name): one gone still counts when the step resumes,
+   *  and an entry is journaled again only when its result changed. */
+  private readonly removeResults = new Map<string, AppRemoveCode>();
   /** The apps THIS run disabled to hide accounts and has not enabled again yet (also in HIDE_MARKER on the device). */
   private hidden: string[] = [];
   /** The apps Android refused to disable, or whose accounts it still saw: their accounts block the owner again. */
@@ -395,7 +428,7 @@ export class ProvisionRun {
       await this.settle(err);
     } finally {
       for (const s of BENCH_STEP_IDS) if (this.steps[s].status === 'running') this.steps[s] = { status: 'pending', code: null };
-      if (this.apps) this.apps.current = null;
+      if (this.apps) { this.apps.current = null; this.apps.removing = null; }
       this.busy = false;
       await this.flush().catch(() => undefined);
       this.d.onChange?.();
@@ -1400,20 +1433,23 @@ export class ProvisionRun {
     this.steps.apps = { status: 'running', code: null };
     this.d.onChange?.();
     let list: BenchRequiredAppView[];
+    // 1.0.15: the packages to remove, beside the list (null: a server before the field, or a platform without appsList).
+    let toRemove: string[] | null = null;
     try {
-      list = await this.d.api.requiredApps(id);
+      if (this.d.api.appsList) ({ apps: list, removedApps: toRemove } = await this.d.api.appsList(id));
+      else list = await this.d.api.requiredApps(id);
     } catch (err) {
       if (err instanceof BenchApiError) {
         // A server older than lot BANC-A (no such route): skipped without error, nothing journaled (it would refuse it).
         if (err.status === 404 && err.code === 'not_found') {
-          this.apps = { state: 'skipped', total: 0, done: 0, installed: 0, current: null, failed: [], unsupported: true };
+          this.apps = appsView('skipped', true);
           this.steps.apps = { status: 'skipped', code: 'apps_unsupported' };
           this.d.onChange?.();
           return;
         }
         // The device is no longer one the server lists apps for (moved outside the target…): the finalization decides.
         if (['not_enrolled', 'device_outside_target', 'target_refused'].includes(err.code)) {
-          this.apps = { state: 'skipped', total: 0, done: 0, installed: 0, current: null, failed: [], unsupported: false };
+          this.apps = appsView('skipped');
           this.mark('apps', 'warn', err.code);
           this.hint = 'apps_not_listed';
           return;
@@ -1430,14 +1466,16 @@ export class ProvisionRun {
     // Resumed (a device unplugged mid-way…): the apps THIS run installed are no longer listed (the inventory holds them);
     // they still count in « Apps n/N ».
     const earlier = [...this.appResults].filter(([pid, c]) => c === 'app_installed' && !seen.has(pid)).length;
-    if (apps.length === 0 && earlier === 0) {
-      this.apps = { state: 'done', total: 0, done: 0, installed: 0, current: null, failed: [], unsupported: false };
+    const view: AppsView = { ...appsView('running'), total: apps.length + earlier, done: earlier, installed: earlier };
+    this.apps = view;
+    this.d.onChange?.();
+    // BEFORE any install (1.0.15): the packages to remove.
+    await this.removeApps(view, toRemove, apps);
+    if (apps.length === 0 && earlier === 0 && view.removed === 0 && view.removeFailed.length === 0) {
+      view.state = 'done';
       this.mark('apps', 'skipped', 'apps_none', { counts: { installed: 0, total: 0, failed: 0 } });
       return;
     }
-    const view: AppsView = { state: 'running', total: apps.length + earlier, done: earlier, installed: earlier, current: null, failed: [], unsupported: false };
-    this.apps = view;
-    this.d.onChange?.();
     for (const app of apps) {
       const packageId = app.packageId.toLowerCase();
       const name = String(app.label ?? '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 100) || app.packageName;
@@ -1470,7 +1508,106 @@ export class ProvisionRun {
     view.current = null;
     view.state = 'done';
     const failed = view.failed.length;
-    this.mark('apps', failed ? 'warn' : 'ok', failed ? 'apps_partial' : 'apps_installed', { counts: { installed: view.installed, total: view.total, failed } });
+    // The counter of the history stays the installs' (benchAppsCounter); the removals beside it, only when there were some.
+    const left = view.removeFailed.length;
+    const counts = { installed: view.installed, total: view.total, failed, ...(view.removed || left ? { removed: view.removed, remove_failed: left } : {}) };
+    const code = failed ? 'apps_partial' : left ? 'apps_remove_partial' : view.total ? 'apps_installed' : 'apps_removed';
+    this.mark('apps', failed || left ? 'warn' : 'ok', code, { counts });
+  }
+
+  /** `pm list packages --user 0 <package>` (the argument is a filter): is exactly this package installed FOR USER 0?
+   *  Without --user, Android 11+ lists the packages of every user: one removed for user 0 but kept by a second user or
+   *  a profile (Secure Folder, Dual Messenger) would still be listed, a false refusal. null when the device did not
+   *  answer the listing (nothing is concluded from it). */
+  private async packageListed(pkg: string): Promise<boolean | null> {
+    const r = await this.sh(['pm', 'list', 'packages', '--user', '0', pkg]);
+    return r.code === 0 && !r.timedOut ? parsePackageList(r.stdout).includes(pkg) : null;
+  }
+
+  /** The package of the current HOME activity (the default launcher), read on the device: never removed, whatever its
+   *  name. null: no default (several launchers), or the device did not answer (Android before 7 has no such command):
+   *  the names the station protects stay the guard then. */
+  private async homePackage(): Promise<string | null> {
+    const r = await this.sh(['cmd', 'package', 'resolve-activity', '--brief', '-a', 'android.intent.action.MAIN', '-c', 'android.intent.category.HOME']);
+    return r.code === 0 && !r.timedOut ? parseResolvedActivity(r.stdout) : null;
+  }
+
+  /**
+   * 1.0.15, « apps à retirer »: the packages the server names (removedApps), removed by ADB before the installs. Each
+   * one, in the order of the list: never the agent nor a package the station never removes (isNeverRemovedPackage),
+   * never an app the same answer installs (required wins, already decided by the server); absent for user 0: nothing to
+   * do, nothing journaled; a listing the device did not answer: nothing concluded, the earlier result of this run
+   * stands (a refusal stays a reservation); never the device owner nor an active administrator, never the current HOME
+   * activity (both read once, on the first package found); else removeApp. A refusal goes on to the next one.
+   * The journal: ONE entry per result code, not per package (the server keeps 64 entries per provisioning: a long list
+   * would push the first steps out), {step: apps, status: ok | failed | skipped, code: app_remove*, detail: {packages}}
+   * with the packages whose result changed in this pass (16 names per entry, the bound of the route; a resumed step
+   * does not repeat them), written when the pass ends, an interrupted one included.
+   */
+  private async removeApps(view: AppsView, listed: string[] | null, installs: BenchRequiredAppView[]): Promise<void> {
+    const pkgs = [...new Set((Array.isArray(listed) ? listed : []).filter((p) => typeof p === 'string' && p.length <= 128 && PACKAGE_RE.test(p)))]
+      .slice(0, REMOVE_MAX);
+    if (!pkgs.length) return;
+    const required = new Set(installs.map((a) => a.packageName));
+    const gone = (c: AppRemoveCode | undefined): boolean => c === 'app_removed' || c === 'app_removed_for_user';
+    let policy: PolicyReading | null = null;
+    let home: string | null | undefined;
+    const changed = new Map<AppRemoveCode, string[]>();
+    try {
+      for (const pkg of pkgs) {
+        const before = this.removeResults.get(pkg);
+        let code: AppRemoveCode | null;
+        if (pkg === PKG || isNeverRemovedPackage(pkg)) code = 'app_remove_protected';
+        else if (required.has(pkg)) code = 'app_remove_required';
+        else {
+          const there = await this.packageListed(pkg);
+          // No answer: nothing is concluded, the earlier result stands (a refusal is not forgotten).
+          if (there === null) code = before ?? null;
+          else if (!there) code = gone(before) ? before as AppRemoveCode : null;
+          else {
+            policy ??= await this.readPolicy();
+            if (home === undefined) home = await this.homePackage();
+            if (policy.deviceOwner === pkg || policy.activeAdmins.some((c) => c.startsWith(`${pkg}/`))) code = 'app_remove_admin';
+            else if (home === pkg) code = 'app_remove_protected';
+            else {
+              view.removing = pkg;
+              this.d.onChange?.();
+              await this.d.requireApproved();
+              code = await this.removeApp(pkg);
+              view.removing = null;
+            }
+          }
+        }
+        if (code === null) { this.removeResults.delete(pkg); continue; }
+        if (code !== before) {
+          this.removeResults.set(pkg, code);
+          changed.set(code, [...(changed.get(code) ?? []), pkg]);
+        }
+        if (gone(code)) view.removed++;
+        else if (code === 'app_remove_failed') view.removeFailed.push(pkg);
+        else view.removeKept.push(pkg);
+        this.d.onChange?.();
+      }
+    } finally {
+      for (const [code, names] of changed) {
+        for (let i = 0; i < names.length; i += REMOVE_ENTRY_PACKAGES) {
+          this.journal({
+            step: 'apps', status: gone(code) ? 'ok' : code === 'app_remove_failed' ? 'failed' : 'skipped', at: this.d.api.nowIso(), code,
+            detail: { packages: names.slice(i, i + REMOVE_ENTRY_PACKAGES) },
+          });
+        }
+      }
+    }
+    if (changed.size) await this.flush();
+  }
+
+  /** One package: `pm uninstall`, then `pm uninstall --user 0` when Android refused (a system app) or the package is
+   *  still there (a system app whose update only was removed). Gone only when the listing no longer shows it. */
+  private async removeApp(pkg: string): Promise<AppRemoveCode> {
+    const plain = await this.sh(['pm', 'uninstall', pkg]);
+    if (parsePmUninstall(`${plain.stdout}\n${plain.stderr}`) && (await this.packageListed(pkg)) === false) return 'app_removed';
+    const user = await this.sh(['pm', 'uninstall', '--user', '0', pkg]);
+    return parsePmUninstall(`${user.stdout}\n${user.stderr}`) && (await this.packageListed(pkg)) === false ? 'app_removed_for_user' : 'app_remove_failed';
   }
 
   /**
@@ -1635,7 +1772,7 @@ ${r.stderr}`.trim();
     await this.flush();
     this.outcome = 'completed';
     // « Terminé avec réserves » (lot BANC-A): an app was not installed; the device is enrolled all the same.
-    this.tone = this.apps && this.apps.failed.length > 0 ? 'warn' : 'ok';
+    this.tone = this.apps && (this.apps.failed.length > 0 || this.apps.removeFailed.length > 0) ? 'warn' : 'ok';
     if (cut) {
       // ONE script: the second of two calls would die with ADB. The device then leaves adb: expected. The cut is
       // acquired only when the agent reports adbEnabled=false.

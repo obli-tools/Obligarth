@@ -12,7 +12,7 @@
 // bodies of the devices without one keep their hash. The screen lock PIN (agent:screenLock, agent 1.5.3) goes in
 // screenLock {key, pin}, its template rendered as text, a PIN outside 4 to 16 digits dropped (pin_invalid), the key absent
 // when there is none (same rule). The runtime permission grants (agent:grant[<package>/<permission>], agent 1.4.0, the
-// owner of the device only) go in permissionGrants {key, package, permission, state}, absent when there is none. The required apps (agent:requiredApp[…]) are resolved but never
+// owner of the device only) go in permissionGrants {key, package, permission, state}, absent when there is none. The required apps (agent:requiredApp[…]) and the apps to remove (agent:removedApp[…]) are resolved but never
 // compiled: the server installs them (requiredApps.ts); a device with only them gets no artifact, the body, hash and
 // sources of the others are unchanged. No I/O in compile. A device whose desired state changes has its long
 // wait woken after the commit; any other takes the change at its next poll.

@@ -157,6 +157,26 @@ export function isProtectedPackage(pkg: string): boolean {
   return /launcher|packageinstaller|\.home$|inputmethod|keyboard|honeyboard|systemui|settings/i.test(pkg);
 }
 
+/**
+ * The packages « apps à retirer » never removes (1.0.15), whatever the list of the server: those the station protects,
+ * and the parts of the platform `pm uninstall --user 0` would take from a device that does not work without them (the
+ * shell ADB itself runs in, the permission controller, the WebView, Google Play services, Bluetooth, NFC). The bench
+ * removes system apps for user 0, the remote job never does: a name listed « in case » must not break a device here.
+ */
+export function isNeverRemovedPackage(pkg: string): boolean {
+  if (isProtectedPackage(pkg)) return true;
+  if (/^com\.(google\.)?android\.(permissioncontroller|webview|bluetooth|nfc)$/.test(pkg)) return true;
+  return ['com.google.android.gms', 'com.google.android.gsf', 'com.android.shell'].includes(pkg);
+}
+
+/** `cmd package resolve-activity --brief …`: the package of the component on its last line (`<package>/<class>`); null
+ *  for anything else (no default: `android/com.android.internal.app.ResolverActivity`, « No activity found »). */
+export function parseResolvedActivity(out: string): string | null {
+  const lines = out.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const m = /^([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)\/[A-Za-z0-9_.$]+$/.exec(lines[lines.length - 1] ?? '');
+  return m ? m[1] : null;
+}
+
 /** `pm disable-user --user 0 <pkg>` / `pm enable <pkg>`: `Package <pkg> new state: disabled-user|enabled`. Read only
  *  from that sentence, for that package (a refusal prints an exception: SecurityException, protected package…). */
 export function parsePmNewState(out: string, pkg: string): 'disabled' | 'enabled' | null {

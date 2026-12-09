@@ -4384,6 +4384,9 @@
       "too_many_required_apps": "Too many required apps (32 at most)",
       "package_not_found": "Package not found in this tenant",
       "package_not_confirmed": "Package not confirmed: confirm it before requiring it",
+      "too_many_removed_apps": "Too many apps to remove (64 at most)",
+      "package_uninstall_blocked": "This policy blocks the uninstall of this package (Knox list)",
+      "package_required_and_removed": "This policy both requires and removes this package",
       "payload_ref_unknown": "The referenced item is not in this version of the policy (or removes an instance)",
       "payload_ref_type": "The referenced item is not of a type this key accepts",
       "payload_ref_not_allowed": "This key takes no reference to another item",
@@ -7430,6 +7433,7 @@
       "certs": "Certificates",
       "appConfigs": "App configuration",
       "requiredApps": "Required apps",
+      "removedApps": "Apps to remove",
       "permissionGrants": "Permissions"
     },
     "actions": {
@@ -7651,6 +7655,7 @@
       "cert": "Certificate",
       "appconfig": "App configuration",
       "requiredApp": "Required app",
+      "removedApp": "App to remove",
       "screenLock": "Screen lock"
     },
     "itemStates": {
@@ -7880,7 +7885,7 @@
       "missing": "Without a value on this device (the configuration is not sent to it):"
     },
     "requiredApps": {
-      "intro": "The server installs these apps on the devices of the policy where they are missing (app.install), from a recent inventory, at most 50 per tenant every 10 minutes and 50 in progress at once; a package whose installs fail is stopped. Nothing is ever uninstalled. Silent with Knox, otherwise Android asks the user.",
+      "intro": "The server installs these apps on the devices of the policy where they are missing (app.install), from a recent inventory, at most 50 per tenant every 10 minutes and 50 in progress at once; a package whose installs fail is stopped. This list never uninstalls anything (see « Apps to remove »). Silent with Knox, otherwise Android asks the user.",
       "add": "Add a required app",
       "none": "No required app.",
       "pickTitle": "Choose a package",
@@ -7889,6 +7894,8 @@
       "toConfirm": "To confirm",
       "toConfirmHint": "Confirm it on the Packages page of the Android agent first",
       "alreadyRequired": "Already required",
+      "toRemove": "To remove in this policy",
+      "alsoRemoved": "This policy also lists this package in « Apps to remove »: take it out of that list, or the policy is refused.",
       "packageMissing": "Package not found",
       "changeVersion": "Change the version",
       "mode": "Mode",
@@ -7936,6 +7943,54 @@
         "appsLimited": "The privacy profile of this tenant limits the apps inventory to the managed apps: an absent app proves nothing, so nothing is installed while it is set to « managed apps only ».",
         "restrictedAll": "The restrictions matrix of this tenant asks for a person on legacy_agent.apps: no required app is installed automatically.",
         "restrictedPartial": "The restrictions matrix of this tenant asks for a person on legacy_agent.apps for some devices or groups: the required apps are not installed automatically on them."
+      }
+    },
+    "removedApps": {
+      "intro": "The server uninstalls these apps from the devices of the policy where the last inventory shows them (app.uninstall), with the guards of the required apps and a pace of its own (at most 50 per tenant every 10 minutes and 50 in progress at once); silent with Knox, otherwise Android asks the user. Remotely, a system app is never removed (see the Knox list of disabled apps). At the bench, the station removes these packages by ADB before it installs, system apps included (for the user of the device): list a system package only if the bench must remove it. An app a device must have (required by another policy or the catalog) is never removed.",
+      "add": "Add an app to remove",
+      "none": "No app to remove.",
+      "package": "Package",
+      "packageInvalid": "An Android package name, such as com.example.app.",
+      "packageReserved": "This package is never removed: the agent, the system, Knox, Settings, or an app of the kiosk.",
+      "alsoRequired": "This policy requires this app: remove it from the required apps first.",
+      "already": "Already in the list.",
+      "requiredBadge": "Also required",
+      "uninstallBlocked": "This policy blocks the uninstall of this package (Knox): remove it from that list first.",
+      "full": "64 apps at most.",
+      "suggestions": "Packages of this tenant",
+      "states": {
+        "absent": "Absent",
+        "queued": "Uninstall queued",
+        "awaiting_inventory": "Uninstalled, waiting for the inventory",
+        "due": "Waiting for its turn",
+        "backoff": "Retry later",
+        "failed": "Failed",
+        "skipped": "Set aside"
+      },
+      "reasons": {
+        "required": "Required on this device: kept",
+        "system_app": "System app: left to the bench and to Knox",
+        "protected": "Package never removed",
+        "install_open": "An install of this app is in progress",
+        "inventory_limited": "Inventory limited to the managed apps: its absence proves nothing",
+        "uninstall_blocked": "Uninstall blocked by Knox on this device",
+        "no_inventory": "No inventory yet",
+        "frozen": "Tenant frozen",
+        "restricted": "Restricted by the matrix (legacy_agent.apps)",
+        "admin_inactive": "Device administrator inactive",
+        "no_contact": "No contact for 24 hours",
+        "stale_inventory": "Inventory too old: a new one is requested",
+        "not_applicable": "Not applicable"
+      },
+      "device": {
+        "title": "Apps to remove",
+        "system": "System app",
+        "hint": "Removed by the server when the inventory shows the app; a system app is left to the bench station and to the Knox list of disabled apps, an app required on this device is kept."
+      },
+      "tenant": {
+        "appsLimited": "The privacy profile of this tenant limits the apps inventory to the managed apps: an app the server did not install is not seen, so it is not removed remotely while the profile is set to « managed apps only » (the bench station still removes it).",
+        "restrictedAll": "The restrictions matrix of this tenant asks for a person on legacy_agent.apps: no app is removed automatically.",
+        "restrictedPartial": "The restrictions matrix of this tenant asks for a person on legacy_agent.apps for some devices or groups: no app is removed automatically on them."
       }
     },
     "screenLock": {
@@ -8009,6 +8064,17 @@
       "app_signer_mismatch": "App signed by another certificate",
       "app_install_failed": "App install failed",
       "app_unavailable": "App no longer available",
+      "app_removed": "App to remove uninstalled",
+      "app_removed_for_user": "System app removed for the user",
+      "app_remove_failed": "App to remove not uninstalled: Android refused",
+      "app_remove_protected": "App kept: the bench never removes this package",
+      "app_remove_admin": "App kept: owner or administrator of the device",
+      "app_remove_required": "App kept: also required",
+      "apps_removed": "Apps to remove uninstalled",
+      "apps_remove_partial": "Some apps to remove are still on the device",
+      "apps_installed": "Required apps installed",
+      "apps_partial": "Some required apps were not installed",
+      "apps_none": "No app to install",
       "device_not_found": "No device of the station targets matches",
       "identity_ambiguous": "Several devices match this identity",
       "account_app_disabled": "App of the accounts disabled for a moment",

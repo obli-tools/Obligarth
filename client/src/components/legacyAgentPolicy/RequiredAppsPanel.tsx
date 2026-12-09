@@ -15,13 +15,21 @@ import { ChipChoice, IssueList, fieldCls, humanSize, issuesUnder } from './ui';
 // The required apps of the bridge policy (agent:requiredApp[<package>]): server-side only, never sent to the agent. Each
 // entry names a package of the tenant's APK store (legacy_agent_packages, confirmed, F028) and a mode; the job
 // legacy-agent.required-apps queues app.install where the app is missing (or older, mode minVersion), at most 50 per
-// tenant every 10 minutes, and never uninstalls anything. No write here: the list is saved with the draft of the policy.
+// tenant every 10 minutes; this list never uninstalls anything (the apps to remove are RemovedAppsPanel's; a package of
+// that list is not offered here and an entry that names one says so: the server refuses the pair). A new entry is
+// proposed in mode minVersion (a new version chosen in the policy then updates the devices); install stays possible.
+// No write here: the list is saved with the draft of the policy.
 
 const versionOf = (p: { versionName: string | null; versionCode: string }): string => `v${p.versionName ?? p.versionCode}`;
 const codeNum = (s: string): number => { const n = Number(s); return Number.isFinite(n) ? n : 0; };
+/** The mode proposed for a new required app (09/12/2026: « install » left a published newer version uninstalled). */
+const DEFAULT_MODE: AgentRequiredAppMode = 'minVersion';
 
-export function RequiredAppsPanel({ items, editable, issues, onChange }: {
-  items: AgentRequiredApp[]; editable: boolean; issues: PolicyValidationIssue[]; onChange: (next: AgentRequiredApp[]) => void;
+export function RequiredAppsPanel({ items, removed, editable, issues, onChange }: {
+  items: AgentRequiredApp[];
+  /** The apps to remove of the same section (package names): a package cannot be in both lists. */
+  removed: string[];
+  editable: boolean; issues: PolicyValidationIssue[]; onChange: (next: AgentRequiredApp[]) => void;
 }) {
   const { t } = useTranslation();
   // null: not loaded (or not readable by this member: mdm.policies.manage); never taken for « no package ».
@@ -38,6 +46,7 @@ export function RequiredAppsPanel({ items, editable, issues, onChange }: {
     return () => { live = false; };
   }, []);
   const byId = useMemo(() => new Map((packages ?? []).map((p) => [p.id.toLowerCase(), p])), [packages]);
+  const removedSet = useMemo(() => new Set(removed.map((p) => p.toLowerCase())), [removed]);
   const modeOptions = [
     { id: 'install' as const, label: t('legacyAgentPolicy.requiredApps.modes.install') || 'Install if missing' },
     { id: 'minVersion' as const, label: t('legacyAgentPolicy.requiredApps.modes.minVersion') || 'Install or update to this version' },
@@ -48,7 +57,7 @@ export function RequiredAppsPanel({ items, editable, issues, onChange }: {
     <div className="space-y-2">
       <div className="flex items-center gap-2">
         <p className="text-xs text-text-muted">
-          {t('legacyAgentPolicy.requiredApps.intro') || 'The server installs these apps on the devices of the policy where they are missing (app.install), from a recent inventory, at most 50 per tenant every 10 minutes and 50 in progress at once; a package whose installs fail is stopped. Nothing is ever uninstalled. Silent with Knox, otherwise Android asks the user.'}
+          {t('legacyAgentPolicy.requiredApps.intro') || 'The server installs these apps on the devices of the policy where they are missing (app.install), from a recent inventory, at most 50 per tenant every 10 minutes and 50 in progress at once; a package whose installs fail is stopped. This list never uninstalls anything (see « Apps to remove »). Silent with Knox, otherwise Android asks the user.'}
         </p>
         {editable && items.length < L.requiredApps && (
           <Button size="sm" variant="secondary" className="ml-auto shrink-0" onClick={() => setPicking({ index: null })}>
@@ -101,6 +110,11 @@ export function RequiredAppsPanel({ items, editable, issues, onChange }: {
                     )}
                   </span>
                 </div>
+                {removedSet.has(a.packageName.toLowerCase()) && (
+                  <p role="alert" className="mt-1 text-[11px] text-red-400">
+                    {t('legacyAgentPolicy.requiredApps.alsoRemoved') || 'This policy also lists this package in « Apps to remove »: take it out of that list, or the policy is refused.'}
+                  </p>
+                )}
                 <IssueList issues={issuesUnder(issues, `requiredApps[${i}]`)} />
               </li>
             );
@@ -109,7 +123,7 @@ export function RequiredAppsPanel({ items, editable, issues, onChange }: {
       )}
       <PackagePicker open={picking !== null} packages={packages ?? []} modeOptions={modeOptions}
         current={picking?.index != null ? items[picking.index] ?? null : null}
-        required={items.map((x) => x.packageName.toLowerCase())}
+        required={items.map((x) => x.packageName.toLowerCase())} removed={removedSet}
         onClose={() => setPicking(null)}
         onPick={(entry) => {
           onChange(picking?.index != null ? items.map((x, j) => (j === picking.index ? entry : x)) : [...items, entry]);
@@ -119,16 +133,19 @@ export function RequiredAppsPanel({ items, editable, issues, onChange }: {
   );
 }
 
-function PackagePicker({ open, packages, modeOptions, current, required, onClose, onPick }: {
+function PackagePicker({ open, packages, modeOptions, current, required, removed, onClose, onPick }: {
   open: boolean; packages: LegacyAgentRequiredAppPackageView[]; modeOptions: ReadonlyArray<{ id: AgentRequiredAppMode; label: string }>;
   /** The entry whose version is changed (the list is then filtered on its package), or null to add an app. */
   current: AgentRequiredApp | null; required: string[];
+  /** The packages the same policy removes (lower case): never offered as a new required app. */
+  removed: ReadonlySet<string>;
   onClose: () => void; onPick: (entry: AgentRequiredApp) => void;
 }) {
   const { t } = useTranslation();
   const [query, setQuery] = useState('');
-  const [mode, setMode] = useState<AgentRequiredAppMode>('install');
-  useEffect(() => { if (open) { setQuery(''); setMode(current?.mode ?? 'install'); } }, [open, current]);
+  // A new required app is proposed in mode minVersion; the mode of an entry being changed is kept.
+  const [mode, setMode] = useState<AgentRequiredAppMode>(DEFAULT_MODE);
+  useEffect(() => { if (open) { setQuery(''); setMode(current?.mode ?? DEFAULT_MODE); } }, [open, current]);
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
     return packages
@@ -153,7 +170,8 @@ function PackagePicker({ open, packages, modeOptions, current, required, onClose
             <ul className="max-h-96 divide-y divide-border/50 overflow-y-auto rounded-xl bg-bg-secondary">
               {shown.map((p) => {
                 const already = !current && required.includes(p.packageName.toLowerCase());
-                const disabled = !p.confirmed || already;
+                const toRemove = !current && removed.has(p.packageName.toLowerCase());
+                const disabled = !p.confirmed || already || toRemove;
                 return (
                   <li key={p.id}>
                     <button type="button" disabled={disabled}
@@ -168,6 +186,9 @@ function PackagePicker({ open, packages, modeOptions, current, required, onClose
                       )}
                       {already && (
                         <span className="rounded-full bg-bg-tertiary px-2 py-0.5 text-[11px] text-text-muted">{t('legacyAgentPolicy.requiredApps.alreadyRequired') || 'Already required'}</span>
+                      )}
+                      {toRemove && (
+                        <span className="rounded-full bg-amber-400/10 px-2 py-0.5 text-[11px] text-amber-400">{t('legacyAgentPolicy.requiredApps.toRemove') || 'To remove in this policy'}</span>
                       )}
                       {current && current.packageId.toLowerCase() === p.id.toLowerCase() && (
                         <span className="rounded-full bg-green-400/10 px-2 py-0.5 text-[11px] text-green-400">✓</span>

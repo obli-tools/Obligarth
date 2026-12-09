@@ -11,7 +11,9 @@ import { asNone, asTenant } from '../db/context';
 import { AppError } from '../middleware/errorHandler';
 import { apkDir } from '../legacyAgent/config';
 import { WindowLimiter } from '../legacyAgent/limits';
-import { benchRequiredApps } from '../legacyAgent/requiredApps';
+import { removedAppsBeside } from '../legacyAgent/removedApps';
+import { benchRemovedApps, benchRequiredApps } from '../legacyAgent/requiredApps';
+import { logger } from '../utils/logger';
 import { stationActor, stationAuditContext } from './actor';
 import { comparableSerial } from './enrollment';
 import {
@@ -30,7 +32,9 @@ import { applyTargetTags } from './targetTags';
 //                      provisioning (422 device_outside_target; a target removed or suspended: 422 target_refused),
 //                      checked again on every call; an open provisioning expires after 120 minutes (bench_expire_open).
 //                      28/11/2026: no bench session any more (an approved station within its targets is enough), for a
-//                      conversion and a completion as for a new device
+//                      conversion and a completion as for a new device. With them, removedApps: the packages the
+//                      station removes by ADB before it installs (the apps to remove of the device's policies, required
+//                      wins: legacyAgent/removedApps.ts), beside `data` in the answer (BenchAppsListAnswer)
 //   packageFile        the file of one of THOSE apps (by its SHA-256), nothing else of the store
 //   planAppsCompletion « compléter les apps »: a device already enrolled brought back to the bench. The proof of its
 //                      identity is described at the function; a kind 'apps' provisioning, enrolled, is created for it.
@@ -78,11 +82,23 @@ async function appsDevice(station: StationLookup, id: string): Promise<{ tenantI
   });
 }
 
-/** GET /v1/provisionings/:id/apps: the required apps the bench installs on the device of this provisioning. */
-export async function provisioningApps(station: StationLookup, id: string): Promise<{ tenantId: number; deviceId: number; items: BenchRequiredAppView[] }> {
+/** The required apps the bench installs on the device of this provisioning (the list and the file of each: nothing of
+ *  the apps to remove is read on this path). */
+async function provisioningInstalls(station: StationLookup, id: string): Promise<{ tenantId: number; deviceId: number; items: BenchRequiredAppView[] }> {
   const { tenantId, deviceId } = await appsDevice(station, id);
   const { items } = await asTenant(tenantId, stationActor(station.id), () => benchRequiredApps(tenantId, deviceId));
   return { tenantId, deviceId, items };
+}
+
+/** GET /v1/provisionings/:id/apps: the required apps the bench installs on the device of this provisioning, and the
+ *  packages it removes before (never one of the former: required wins; none when they cannot be read). */
+export async function provisioningApps(station: StationLookup, id: string):
+  Promise<{ tenantId: number; deviceId: number; items: BenchRequiredAppView[]; removedApps: string[] }> {
+  const { tenantId, deviceId, items } = await provisioningInstalls(station, id);
+  const removedApps = await removedAppsBeside(items,
+    () => asTenant(tenantId, stationActor(station.id), () => benchRemovedApps(tenantId, deviceId)),
+    (err) => logger.warn({ tenantId, deviceId, message: (err as Error)?.message?.slice(0, 200) }, 'bench: apps to remove not read, none answered'));
+  return { tenantId, deviceId, items, removedApps };
 }
 
 /**
@@ -119,7 +135,7 @@ export async function provisioningGrants(station: StationLookup, id: string): Pr
 
 /** The file of an app of the list of this provisioning (null: not one of them). */
 export async function packageFile(station: StationLookup, id: string, sha256: string): Promise<{ tenantId: number; deviceId: number; app: BenchRequiredAppView; file: string } | null> {
-  const { tenantId, deviceId, items } = await provisioningApps(station, id);
+  const { tenantId, deviceId, items } = await provisioningInstalls(station, id);
   const app = items.find((a) => a.sha256 === sha256);
   return app ? { tenantId, deviceId, app, file: path.join(apkDir(), `${app.sha256}.apk`) } : null;
 }

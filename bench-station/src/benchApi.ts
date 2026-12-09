@@ -140,6 +140,10 @@ export interface ResultRequest {
   detail?: StepEntry['detail'];
 }
 
+/** The apps of a provisioning as the station reads them: those to install, those to remove first (null: a server before
+ *  the field `removedApps`). */
+export interface BenchAppsList { apps: BenchRequiredAppView[]; removedApps: string[] | null }
+
 /** What the provisioning sequence needs from the platform (faked by the harness). */
 export interface BenchApi {
   targets(): Promise<BenchTarget[]>;
@@ -158,6 +162,10 @@ export interface BenchApi {
   /** Lot BANC-A: the required apps the bench installs on the enrolled device of this provisioning. A server older than
    *  the lot answers 404 `not_found` (no such route). */
   requiredApps(id: string): Promise<BenchRequiredAppView[]>;
+  /** 1.0.15: the same answer (GET /v1/provisionings/:id/apps) with what stands BESIDE `data` (BenchAppsListAnswer): the
+   *  packages to remove by ADB before any install; null from a server before the field (nothing to remove). Optional:
+   *  without it the sequence reads requiredApps and removes nothing. */
+  appsList?(id: string): Promise<BenchAppsList>;
   /** 30/11/2026: the runtime permissions of the policies of the device (agent:grant[...]), applied by ADB after the apps.
    *  A server older answers 404 `not_found`. Optional: the fakes of the tests may leave it out. */
   permissionGrants?(id: string): Promise<BenchPermissionGrantView[]>;
@@ -224,11 +232,16 @@ export class HttpBenchApi implements BenchApi {
   }
 
   private async call<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
+    return (await this.callBody(path, init)).data as T;
+  }
+
+  /** The whole body of a successful answer: `data`, and what a route puts beside it (removedApps). */
+  private async callBody(path: string, init: { method?: string; body?: unknown } = {}): Promise<Record<string, unknown>> {
     const res = await this.raw(path, init);
     const text = await res.text();
     let body: { success?: boolean; data?: unknown; error?: unknown; code?: unknown; details?: unknown } | null = null;
     try { body = JSON.parse(text); } catch { body = null; }
-    if (res.ok && body?.success === true) return body.data as T;
+    if (res.ok && body?.success === true) return body as Record<string, unknown>;
     const serverCode = typeof body?.code === 'string' && /^[a-z_]{1,48}$/.test(body.code) ? body.code : null;
     const details = body?.details && typeof body.details === 'object' ? body.details as Record<string, unknown> : null;
     if (res.status === 401 || res.status === 403) {
@@ -329,6 +342,10 @@ export class HttpBenchApi implements BenchApi {
     return this.call(`/v1/provisionings/${encodeURIComponent(id)}/result`, { method: 'POST', body });
   }
   requiredApps(id: string): Promise<BenchRequiredAppView[]> { return this.call(`/v1/provisionings/${encodeURIComponent(id)}/apps`); }
+  async appsList(id: string): Promise<BenchAppsList> {
+    const body = await this.callBody(`/v1/provisionings/${encodeURIComponent(id)}/apps`);
+    return { apps: body.data as BenchRequiredAppView[], removedApps: Array.isArray(body.removedApps) ? body.removedApps as string[] : null };
+  }
   permissionGrants(id: string): Promise<BenchPermissionGrantView[]> { return this.call(`/v1/provisionings/${encodeURIComponent(id)}/grants`); }
   planApps(body: AppsPlanRequest): Promise<BenchAppsPlanAnswer> { return this.call('/v1/provisionings/apps', { method: 'POST', body }); }
 }
