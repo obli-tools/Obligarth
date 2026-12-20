@@ -1462,7 +1462,7 @@ export class ProvisionRun {
     // 1.0.15: the packages to remove, beside the list (null: a server before the field, or a platform without appsList).
     let toRemove: string[] | null = null;
     try {
-      if (this.d.api.appsList) ({ apps: list, removedApps: toRemove } = await this.d.api.appsList(id));
+      if (this.d.api.appsList) ({ apps: list, removedApps: toRemove, labels: this.appLabels = [] } = await this.d.api.appsList(id));
       else list = await this.d.api.requiredApps(id);
     } catch (err) {
       if (err instanceof BenchApiError) {
@@ -1580,6 +1580,9 @@ export class ProvisionRun {
 
   /** The labels dragged onto the first page of a Samsung Home screen (pinShortcuts), the Clock after them. */
   private homeLabels: string[] = [];
+  /** 1.0.20: the name of every required app of the device (the server's, beside the list): those the agent installed
+   *  before the list was asked are not in it, their icons are placed all the same (arrangeHome). */
+  private appLabels: Array<{ packageName: string; label: string }> = [];
   private homeArranged = false;
   private stayOnSet = false;
 
@@ -1616,12 +1619,23 @@ export class ProvisionRun {
     this.homeArranged = true;
     try {
       if ((await this.homePackageOnce()) !== SAMSUNG_LAUNCHER) return;
+      // The required apps not in the list (already on the device: installed by the agent, or earlier) that declare the
+      // shortcut: their icons too. resolve-activity answers only for a package installed.
+      for (const { packageName: pkg, label: raw } of this.appLabels.slice(0, 50)) {
+        if (this.pinned.has(pkg) || !PACKAGE_RE.test(pkg)) continue;
+        this.pinned.add(pkg);
+        const label = String(raw).replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 100);
+        const r = await this.sh(['cmd', 'package', 'resolve-activity', '--brief', '-a', `${pkg}.action.PIN_SHORTCUT`, pkg]);
+        if (r.code === 0 && !r.timedOut && parseResolvedActivity(r.stdout) === pkg && label && !this.homeLabels.includes(label)) this.homeLabels.push(label);
+      }
       const home = new HomeScreen({
         sh: (argv, timeoutMs) => this.d.runner.shell(this.serial, argv, { timeoutMs }),
         sleep: this.sleep,
         log: (line) => { this.raw.push(redact(line).slice(0, 400)); if (this.raw.length > 400) this.raw.splice(0, this.raw.length - 400); },
       });
-      const r = await home.arrange([...this.homeLabels, CLOCK_LABELS[0]]);
+      const labels = [...this.homeLabels, CLOCK_LABELS[0]];
+      this.raw.push(redact(`[home] first page asked: ${labels.join(', ')}`).slice(0, 400));
+      const r = await home.arrange(labels);
       this.raw.push(`[home] first page: ${r.placed.join(', ') || 'nothing placed'}; clock widget ${r.widget ? 'yes' : 'no'}; notifications ${r.notifications ? 'cleared' : 'left'}`);
     } catch (err) {
       if (err instanceof DeviceGoneError) throw err;

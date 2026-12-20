@@ -3,7 +3,7 @@ import type { Knex } from 'knex';
 import { z } from 'zod';
 import {
   AGENT_GRANT_KEY_PREFIX, MASTER_TENANT_ID, agentGrantInstance, parseAgentKey, truncateSerial,
-  type AgentPermissionGrant, type BenchAppsPlanAnswer, type BenchPermissionGrantView, type BenchRequiredAppView,
+  type AgentPermissionGrant, type BenchAppLabel, type BenchAppsPlanAnswer, type BenchPermissionGrantView, type BenchRequiredAppView,
 } from '@obligarth/shared';
 import { audit } from '../audit';
 import { db } from '../db';
@@ -84,21 +84,21 @@ async function appsDevice(station: StationLookup, id: string): Promise<{ tenantI
 
 /** The required apps the bench installs on the device of this provisioning (the list and the file of each: nothing of
  *  the apps to remove is read on this path). */
-async function provisioningInstalls(station: StationLookup, id: string): Promise<{ tenantId: number; deviceId: number; items: BenchRequiredAppView[] }> {
+async function provisioningInstalls(station: StationLookup, id: string): Promise<{ tenantId: number; deviceId: number; items: BenchRequiredAppView[]; labels: BenchAppLabel[] }> {
   const { tenantId, deviceId } = await appsDevice(station, id);
-  const { items } = await asTenant(tenantId, stationActor(station.id), () => benchRequiredApps(tenantId, deviceId));
-  return { tenantId, deviceId, items };
+  const { items, labels } = await asTenant(tenantId, stationActor(station.id), () => benchRequiredApps(tenantId, deviceId));
+  return { tenantId, deviceId, items, labels };
 }
 
 /** GET /v1/provisionings/:id/apps: the required apps the bench installs on the device of this provisioning, and the
  *  packages it removes before (never one of the former: required wins; none when they cannot be read). */
 export async function provisioningApps(station: StationLookup, id: string):
-  Promise<{ tenantId: number; deviceId: number; items: BenchRequiredAppView[]; removedApps: string[] }> {
-  const { tenantId, deviceId, items } = await provisioningInstalls(station, id);
+  Promise<{ tenantId: number; deviceId: number; items: BenchRequiredAppView[]; removedApps: string[]; labels: BenchAppLabel[] }> {
+  const { tenantId, deviceId, items, labels } = await provisioningInstalls(station, id);
   const removedApps = await removedAppsBeside(items,
     () => asTenant(tenantId, stationActor(station.id), () => benchRemovedApps(tenantId, deviceId)),
     (err) => logger.warn({ tenantId, deviceId, message: (err as Error)?.message?.slice(0, 200) }, 'bench: apps to remove not read, none answered'));
-  return { tenantId, deviceId, items, removedApps };
+  return { tenantId, deviceId, items, removedApps, labels };
 }
 
 /**

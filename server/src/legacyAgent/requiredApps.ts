@@ -579,14 +579,18 @@ export interface BenchRequiredApp {
 }
 
 /** The required apps the bench installs on one bridge device (in the caller's database context: the tenant's), by
- *  package name; and the count of those set aside. */
-export async function benchRequiredApps(tenantId: number, deviceId: number): Promise<{ items: BenchRequiredApp[]; setAside: number }> {
+ *  package name; the count of those set aside; and (1.0.20) the name of every required app of the device available to
+ *  it, set aside or not, already installed included (the station places their icons on the Home screen). */
+export async function benchRequiredApps(tenantId: number, deviceId: number): Promise<{ items: BenchRequiredApp[]; setAside: number; labels: Array<{ packageName: string; label: string }> }> {
   const f = await db.transaction((trx) => loadFacts(trx, tenantId, [deviceId]));
   const restricted = f.pairs.length > 0 && (await restrictedDevices(tenantId, [deviceId])).has(deviceId);
   const items: BenchRequiredApp[] = [];
+  const labels = new Map<string, string>();
   let setAside = 0;
   for (const p of f.pairs) {
     if (p.availability !== 'available' || !p.entry) { setAside++; continue; }
+    const label = typeof p.pkg?.label === 'string' ? p.pkg.label.trim().slice(0, 100) : '';
+    if (p.pkg && p.pkg.package_name === p.entry.packageName && label && !labels.has(p.entry.packageName)) labels.set(p.entry.packageName, label);
     if (benchAppDecision(factsOf(f, p), restricted) !== 'due' || !p.pkg) { setAside++; continue; }
     items.push({
       packageId: String(p.pkg.id).toLowerCase(), packageName: p.pkg.package_name, versionCode: Number(p.pkg.version_code),
@@ -595,7 +599,8 @@ export async function benchRequiredApps(tenantId: number, deviceId: number): Pro
     });
   }
   items.sort((a, b) => (a.packageName < b.packageName ? -1 : a.packageName > b.packageName ? 1 : 0));
-  return { items, setAside };
+  const named = [...labels].map(([packageName, label]) => ({ packageName, label })).sort((a, b) => (a.packageName < b.packageName ? -1 : a.packageName > b.packageName ? 1 : 0));
+  return { items, setAside, labels: named };
 }
 
 /** The packages the bench removes on one bridge device before it installs (in the caller's database context: the

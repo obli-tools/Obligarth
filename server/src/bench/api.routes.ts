@@ -232,8 +232,8 @@ export function createBenchStationRouter(): Router {
   v1.get('/provisionings/:id/apps', wrap(async (req, res) => {
     const s = assertApprovedBenchStation(req);
     // `data` stays the list a station before 1.0.15 reads; removedApps beside it (BenchAppsListAnswer).
-    const { items, removedApps } = await provisioningApps(s, String(req.params.id).toLowerCase());
-    res.json({ success: true, data: items, removedApps } satisfies BenchAppsListAnswer);
+    const { items, removedApps, labels } = await provisioningApps(s, String(req.params.id).toLowerCase());
+    res.json({ success: true, data: items, removedApps, appLabels: labels } satisfies BenchAppsListAnswer);
   }));
 
   v1.get('/provisionings/:id/grants', wrap(async (req, res) => {

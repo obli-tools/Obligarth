@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import type { BenchAppsPlanAnswer, BenchPermissionGrantView, BenchRequiredAppView } from '../../shared/src/mdm/bench';
+import type { BenchAppLabel, BenchAppsPlanAnswer, BenchPermissionGrantView, BenchRequiredAppView } from '../../shared/src/mdm/bench';
 import { ServerClock } from './clock';
 import type { ServedAgent } from './provision/apk';
 
@@ -142,7 +142,8 @@ export interface ResultRequest {
 
 /** The apps of a provisioning as the station reads them: those to install, those to remove first (null: a server before
  *  the field `removedApps`). */
-export interface BenchAppsList { apps: BenchRequiredAppView[]; removedApps: string[] | null }
+/** labels (1.0.20): the name of every required app of the device, by package (empty from a server before the field). */
+export interface BenchAppsList { apps: BenchRequiredAppView[]; removedApps: string[] | null; labels?: BenchAppLabel[] }
 
 /** What the provisioning sequence needs from the platform (faked by the harness). */
 export interface BenchApi {
@@ -344,7 +345,9 @@ export class HttpBenchApi implements BenchApi {
   requiredApps(id: string): Promise<BenchRequiredAppView[]> { return this.call(`/v1/provisionings/${encodeURIComponent(id)}/apps`); }
   async appsList(id: string): Promise<BenchAppsList> {
     const body = await this.callBody(`/v1/provisionings/${encodeURIComponent(id)}/apps`);
-    return { apps: body.data as BenchRequiredAppView[], removedApps: Array.isArray(body.removedApps) ? body.removedApps as string[] : null };
+    const labels = (Array.isArray(body.appLabels) ? body.appLabels : []).filter((l: unknown): l is BenchAppLabel =>
+      !!l && typeof (l as BenchAppLabel).packageName === 'string' && typeof (l as BenchAppLabel).label === 'string').slice(0, 200);
+    return { apps: body.data as BenchRequiredAppView[], removedApps: Array.isArray(body.removedApps) ? body.removedApps as string[] : null, labels };
   }
   permissionGrants(id: string): Promise<BenchPermissionGrantView[]> { return this.call(`/v1/provisionings/${encodeURIComponent(id)}/grants`); }
   planApps(body: AppsPlanRequest): Promise<BenchAppsPlanAnswer> { return this.call('/v1/provisionings/apps', { method: 'POST', body }); }
