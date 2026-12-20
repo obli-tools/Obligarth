@@ -1639,29 +1639,13 @@ export class ProvisionRun {
         sleep: this.sleep,
         log: (line) => { this.raw.push(redact(line).slice(0, 400)); if (this.raw.length > 400) this.raw.splice(0, this.raw.length - 400); },
       });
-      if (!(await this.samsungLauncherPresent()) || !(await this.samsungHomeNow())) {
-        // Another launcher (or the agent's kiosk): no gesture on it; the notifications all the same.
-        const cleared = await home.clearOnly();
-        this.raw.push(`[home] not the Samsung Home screen: notifications ${cleared ? 'cleared' : 'left'}`);
-        return;
-      }
-      // The required apps not in the list (already on the device: installed by the agent, or earlier) that declare the
-      // shortcut: their icons too. resolve-activity answers only for a package installed.
-      for (const { packageName: pkg, label: raw } of this.appLabels.slice(0, 50)) {
-        if (this.pinned.has(pkg) || !PACKAGE_RE.test(pkg)) continue;
-        this.pinned.add(pkg);
-        const label = String(raw).replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 100);
-        const r = await this.sh(['cmd', 'package', 'resolve-activity', '--brief', '-a', `${pkg}.action.PIN_SHORTCUT`, pkg]);
-        if (r.code === 0 && !r.timedOut && parseResolvedActivity(r.stdout) === pkg && label && !this.homeLabels.includes(label)) this.homeLabels.push(label);
-      }
-      const labels = [...this.homeLabels, CLOCK_LABELS[0]];
-      this.raw.push(redact(`[home] first page asked: ${labels.join(', ')}`).slice(0, 400));
-      const r = await home.arrange(labels);
-      this.raw.push(`[home] first page: ${r.placed.join(', ') || 'nothing placed'}; clock widget ${r.widget ? 'yes' : 'no'}; notifications ${r.notifications ? 'cleared' : 'left'}`);
-      // The last notifications (the policy applied meanwhile): cleared once more just before the end.
+      // 1.0.27 (owner decision of 20/12/2026): no gesture on the Home screen any more. One UI shows something different
+      // over it on each phone (the Apps screen and its blur, a Circle to Search tip): the icons and the clock widget are
+      // placed by hand. The notifications only, a second time just before the end (the late ones).
+      const cleared = await home.clearOnly();
       await this.sleep(10_000);
       const again = await home.clearOnly();
-      this.raw.push(`[home] notifications cleared again: ${again ? 'yes' : 'none left'}`);
+      this.raw.push(`[home] no gesture (icons and widget placed by hand); notifications ${cleared ? 'cleared' : 'none'}, again ${again ? 'cleared' : 'none left'}`);
     } catch (err) {
       if (err instanceof DeviceGoneError) throw err;
       this.raw.push(redact(`[home] not arranged (${err instanceof Error ? err.message.slice(0, 80) : 'error'})`));
