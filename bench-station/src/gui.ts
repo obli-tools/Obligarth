@@ -1,5 +1,5 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
@@ -325,6 +325,7 @@ export function createBenchApp(deps: BenchAppDeps = {}): BenchApp {
 
   // ── cards ───────────────────────────────────────────────────────────────
   const board = new SlotBoard<Card>(MAX_CARDS);
+  const AUTO_JOURNALS = 200;
   let refusedSerials: string[] = [];
   let devices: AdbDevice[] = [];
 
@@ -350,6 +351,24 @@ export function createBenchApp(deps: BenchAppDeps = {}): BenchApp {
       apps: run.appsCounter(),
     };
     void history.append(entry);
+    saveJournal(run);
+  };
+
+  /** 1.0.25: the anonymised journal of every card that ended, written by itself in exports\auto (the button « Export »
+   *  writes the same text): the support reads it without asking the technician. The newest AUTO_JOURNALS kept. Best
+   *  effort: a journal that cannot be written never stops a card. */
+  const saveJournal = (run: ProvisionRun): void => {
+    try {
+      const dir = join(localDataDir(env), 'exports', 'auto');
+      mkdirSync(dir, { recursive: true });
+      const text = anonymise(run.raw.join('\n\n'), [run.serial, run.identity?.adbSerial, run.identity?.hwSerial]);
+      const name = `bench-raw-${new Date().toISOString().replace(/[:.]/g, '-')}-${truncateSerial(run.serial)?.slice(1) ?? 'x'}-${run.outcome}.txt`;
+      writeFileSync(join(dir, name), text, { encoding: 'utf8', flag: 'wx' });
+      const old = readdirSync(dir).filter((f) => /^bench-raw-.*\.txt$/.test(f)).sort();
+      for (const f of old.slice(0, Math.max(0, old.length - AUTO_JOURNALS))) unlinkSync(join(dir, f));
+    } catch (err) {
+      logError(`journal not saved: ${err instanceof Error ? err.message : String(err)}`, env);
+    }
   };
 
   const newCard = (serial: string, device: AdbDevice | null): Card => ({
