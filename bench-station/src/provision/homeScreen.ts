@@ -26,6 +26,9 @@ const UI_FILE = '/data/local/tmp/obligarth-ui.xml';
  *  below the bottom of the result's label, once the result is opened. */
 const WIDGET_4X2_BELOW_DP = 519;
 const WIDGET_SEARCH = 'Horloge%snum';
+/** A failed reading of the screen tried again, at most DUMP_TRIES times DUMP_GAP_MS apart. */
+const DUMP_TRIES = 5;
+const DUMP_GAP_MS = 3000;
 const REMOVE_RE = /^(Supprimer|Remove)\b/;
 
 export interface UiNode { text: string; id: string; cls: string; desc: string; x1: number; y1: number; x2: number; y2: number }
@@ -133,6 +136,17 @@ export function freeBlock(g: Grid, sx: number, sy: number): { centre: [number, n
   return null;
 }
 
+/** A digital clock widget of the Clock PLACED (the section « Widgets: » of `dumpsys appwidget`); the section « Providers: »
+ *  lists every widget the apps offer, placed or not (1.0.21 read it: the widget was never added). */
+export function clockWidgetPlaced(dumpsys: string): boolean {
+  const start = dumpsys.search(/^Widgets:/m);
+  if (start < 0) return false;
+  const rest = dumpsys.slice(start + 8);
+  const end = rest.search(/^\S/m);
+  const widgets = end >= 0 ? rest.slice(0, end) : rest;
+  return /provider=ProviderId\{[^}]*cmp:ComponentInfo\{com\.sec\.android\.app\.clockpackage\/[\w.$]*[Dd]igital[Cc]lock/.test(widgets);
+}
+
 const labelOf = (n: UiNode, label: string): boolean => n.desc === label || n.desc.startsWith(`${label},`);
 
 export interface HomeDeps {
@@ -157,12 +171,25 @@ export class HomeScreen {
     return this.d.sh(['sh', '-c', script], timeoutMs);
   }
 
-  private async dump(): Promise<UiNode[] | null> {
-    const r = await this.run(`rm -f ${UI_FILE}; uiautomator dump ${UI_FILE} >/dev/null 2>&1; cat ${UI_FILE} 2>/dev/null; rm -f ${UI_FILE}`, 45_000);
-    if (r.timedOut || !r.stdout.includes('<hierarchy')) return null;
-    const nodes = parseUi(r.stdout);
-    return nodes.length ? nodes : null;
+  /** The screen read by `uiautomator dump`, tried again while it fails: it never gets an « idle state » while something
+   *  moves on the screen (1.0.22, A17 of 20/12/2026: right after the initial setup, the apps being installed or updated
+   *  animate their icons). Its last error written in the raw log (once per kind). null after the last try. */
+  private async dump(tries = DUMP_TRIES): Promise<UiNode[] | null> {
+    for (let i = 0; i < tries; i++) {
+      if (i > 0) await this.d.sleep(DUMP_GAP_MS);
+      const r = await this.run(`rm -f ${UI_FILE}; uiautomator dump ${UI_FILE} 2>&1 | grep -v 'dumped to' | head -2; echo '--obligarth--'; cat ${UI_FILE} 2>/dev/null; rm -f ${UI_FILE}`, 45_000);
+      const cut = r.stdout.indexOf('--obligarth--');
+      const xml = cut >= 0 ? r.stdout.slice(cut) : r.stdout;
+      if (!r.timedOut && xml.includes('<hierarchy')) {
+        const nodes = parseUi(xml);
+        if (nodes.length) return nodes;
+      }
+      const why = (r.timedOut ? 'timeout' : (cut >= 0 ? r.stdout.slice(0, cut) : '').replace(/\s+/g, ' ').trim().slice(0, 120)) || 'no hierarchy';
+      if (!this.dumpErrors.has(why)) { this.dumpErrors.add(why); this.d.log(`[home] screen not read (${why})`); }
+    }
+    return null;
   }
+  private readonly dumpErrors = new Set<string>();
 
   private async tap(n: UiNode): Promise<void> {
     await this.run(`input tap ${cx(n)} ${cy(n)}`);
@@ -271,6 +298,11 @@ export class HomeScreen {
       const page = await this.dump();
       if (!page) { this.d.log('[home] the Home screen could not be read'); return placed; }
       if (this.onDefaultPage(page, label)) { placed.push(label); continue; }
+      // The free cell read on the default page at rest (the drag shows that page, at the same place): the reading in the
+      // middle of the drag, when it works, only confirms it.
+      const before = gridOf(page);
+      const rest = before ? freeCell(before) : null;
+      if (!rest) { this.d.log(`[home] ${label}: no free cell on the first page`); continue; }
       const icon = await this.findInDrawer(label);
       if (!icon) { this.d.log(`[home] ${label}: not found in the Apps screen`); continue; }
       const x = cx(icon);
@@ -279,9 +311,9 @@ export class HomeScreen {
       // it is read.
       const top = Math.round(H * 0.025);
       await this.run(`input motionevent DOWN ${x} ${y}; sleep 1.2; input motionevent MOVE ${x + 10} ${y - 15}; input motionevent MOVE ${x + 30} ${y - 150}; input motionevent MOVE ${W / 2} ${Math.round(H * 0.15)}; input motionevent MOVE ${W / 2} ${top}; sleep 1.5`);
-      const during = await this.dump();
+      const during = await this.dump(2);
       const g = during ? gridOf(during) : null;
-      const cell = g ? freeCell(g) : null;
+      const cell = g ? freeCell(g) : during ? null : rest;
       if (!cell) {
         // Dropped on « Annuler »: nothing changes.
         await this.run(`sleep 0.5; input motionevent UP ${W / 2} ${top}`);
@@ -355,7 +387,7 @@ export class HomeScreen {
    *  already there (on any page). */
   async addClockWidget(): Promise<boolean> {
     const { W, H } = this;
-    const hasWidget = async (): Promise<boolean> => /com\.sec\.android\.app\.clockpackage\/[\w.$]*[Dd]igital[Cc]lock/.test((await this.run('dumpsys appwidget')).stdout);
+    const hasWidget = async (): Promise<boolean> => clockWidgetPlaced((await this.run('dumpsys appwidget')).stdout);
     if (await hasWidget()) return true;
     await this.home();
     const page = await this.dump();
