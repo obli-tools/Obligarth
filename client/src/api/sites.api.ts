@@ -1,5 +1,5 @@
 import apiClient from './client';
-import type { SiteDetail, SiteEnrollmentSheet, SiteImportResult, SitesFromDevicesResult, SiteView, SiteWriteBody, SiteWritePending } from '@obligarth/shared';
+import type { SiteDetail, SiteEnrollmentSheet, SiteImportResult, SiteProvisioningQr, SiteProvisioningQrBody, SitesFromDevicesResult, SiteView, SiteWriteBody, SiteWritePending } from '@obligarth/shared';
 
 // =============================================================================
 // Console API of the sites (lot P1-SITE §2.3): /api/sites (list, record, writes, import, the sites from the custom
@@ -58,6 +58,11 @@ export const sitesApi = {
    *  of the site revoked. Shown once. */
   async enrollmentSheet(id: string, body: { label?: string; days?: number; maxUses?: number }): Promise<SiteEnrollmentSheet> {
     return data(await apiClient.post<ApiResponse<SiteEnrollmentSheet>>(`/sites/${encodeURIComponent(id)}/enrollment-sheet`, body));
+  },
+  /** The provisioning QR code of a new phone (Android's setup wizard, agent 1.5.7): a token of the site, the Wi-Fi typed
+   *  written in the QR code only. Shown once. */
+  async provisioningQr(id: string, body: SiteProvisioningQrBody): Promise<SiteProvisioningQr> {
+    return data(await apiClient.post<ApiResponse<SiteProvisioningQr>>(`/sites/${encodeURIComponent(id)}/provisioning-qr`, body));
   },
   async setDeviceSite(deviceId: number, siteId: string | null): Promise<SiteAttachOutcome> {
     return data(await apiClient.put<ApiResponse<SiteAttachOutcome>>(`/mdm/devices/${deviceId}/site`, { siteId }));

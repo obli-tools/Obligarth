@@ -141,6 +141,16 @@ export const legacyAgentQrText = (encodedConfig: string): string => `${LEGACY_AG
 /** The public link of the agent's APK, under the public base of the instance (legacyAgent/publicDownload.ts). */
 export const LEGACY_AGENT_PUBLIC_APK_PATH = '/api/legacy-agent/public/agent.apk';
 
+/** Android's QR code provisioning of a new phone (agent 1.5.7): the first version of the agent that declares the
+ *  screens the setup wizard needs (GET_PROVISIONING_MODE, ADMIN_POLICY_COMPLIANCE) and reads the admin extras. The APK
+ *  a provisioning QR code names is never older. */
+export const LEGACY_AGENT_PROVISIONING_MIN_VERSION_CODE = 10507;
+/** The device admin receiver of the agent, as PROVISIONING_DEVICE_ADMIN_COMPONENT_NAME wants it (AgentAdminReceiver). */
+export const LEGACY_AGENT_ADMIN_COMPONENT = `${LEGACY_AGENT_PACKAGE}/.AgentAdminReceiver`;
+/** The key of PROVISIONING_ADMIN_EXTRAS_BUNDLE holding the configuration v1 in base64url, the text behind OLQ1: in an
+ *  enrollment QR code (the agent: core/Provisioning.kt EXTRA_CONFIG). */
+export const LEGACY_AGENT_PROVISIONING_CONFIG_EXTRA = 'obligarth_config';
+
 /** Poll interval bounds and default, seconds (PB10; 120 by default since agent 1.2.0). */
 export const LEGACY_AGENT_POLL_BOUNDS = { min: 60, max: 3600, default: 120 } as const;
 

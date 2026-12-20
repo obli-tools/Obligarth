@@ -7,7 +7,7 @@
 // {{site.<key>}} name the site directly. Shared by the server (validation, import, MCP) and the console.
 // =============================================================================
 
-import type { LegacyAgentTokenCreated } from './legacyAgent';
+import type { LegacyAgentTokenCreated, LegacyAgentTokenView } from './legacyAgent';
 
 /** Bounds of a site, of its import and of a bulk attachment. */
 export const SITE_LIMITS = {
@@ -252,4 +252,49 @@ export interface SiteEnrollmentSheet {
    *  base of the instance is not configured. */
   apkUrl: string | null;
   apkQrPng: string | null;
+}
+
+// ── The provisioning QR code of a site (a new phone, Android's setup wizard; agent 1.5.7) ──
+
+/** The token behind a provisioning QR code: shown once on a screen, never printed: one day, 5 phones by default (the
+ *  values the console fills in, which the technician may change). */
+export const SITE_PROVISIONING_DEFAULTS = { days: 1, maxUses: 5 } as const;
+
+/** The Wi-Fi security types of a provisioning QR code (PROVISIONING_WIFI_SECURITY_TYPE). EAP is left out: it needs
+ *  the EAP extras (method, identity, certificates) this QR code does not carry. */
+export const SITE_PROVISIONING_WIFI_SECURITIES = ['WPA', 'WEP', 'NONE'] as const;
+export type SiteProvisioningWifiSecurity = typeof SITE_PROVISIONING_WIFI_SECURITIES[number];
+/** SSID: 32 bytes of UTF-8 at most; a WPA passphrase: 8 to 63 characters. */
+export const SITE_PROVISIONING_WIFI_LIMITS = { ssidBytes: 32, passwordMin: 8, passwordMax: 63 } as const;
+
+/** The Wi-Fi the setup wizard joins to download the agent, typed by the technician: written in the QR code only,
+ *  never stored, logged nor audited by the server. `security` unset: WPA with a password, NONE without. */
+export interface SiteProvisioningWifi {
+  ssid: string;
+  security?: SiteProvisioningWifiSecurity;
+  password?: string;
+  hidden?: boolean;
+}
+
+/** Body of POST /api/sites/:id/provisioning-qr. */
+export interface SiteProvisioningQrBody {
+  label?: string;
+  days?: number;
+  maxUses?: number;
+  wifi?: SiteProvisioningWifi;
+}
+
+/** POST /api/sites/:id/provisioning-qr: the QR code a factory-reset phone scans from its welcome screen (six taps).
+ *  Shown once (Cache-Control no-store): neither the token, nor the text of the QR code, nor the Wi-Fi come back apart
+ *  from the image. */
+export interface SiteProvisioningQr {
+  site: { id: string; code: string; name: string; city: string | null };
+  /** The token of the QR code, without its secret. */
+  token: LegacyAgentTokenView;
+  /** The image of the QR code (a PNG data URL drawn by the server). */
+  qrPng: string;
+  /** The version of the agent the phone downloads. */
+  agent: { versionCode: number; versionName: string };
+  /** A Wi-Fi network is written in the QR code. */
+  wifi: boolean;
 }

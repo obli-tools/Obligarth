@@ -113,6 +113,9 @@ export interface TokenInput {
   siteSheet: boolean;
   days?: number;
   maxUses?: number;
+  /** More details for the entry legacy_agent.token_created (a provisioning QR code: that it is one, and whether a
+   *  Wi-Fi was given; never a secret). */
+  auditDetails?: Record<string, string | number | boolean>;
 }
 
 export interface IssuedToken { token: LegacyAgentTokenCreated; revokedPrevious: number }
@@ -163,6 +166,7 @@ export async function issueEnrollmentTokenWith(key: Pick<ServerKey, 'sha256'>, r
       details: {
         label: b.label, groupId: b.groupId, days, maxUses: Number(r.max_uses),
         ...(b.siteId ? { siteId: b.siteId, siteSheet: b.siteSheet } : {}), ...(gone.length ? { replaced: gone } : {}),
+        ...(b.auditDetails ?? {}),
       },
     }, auditCtx);
     return { row: r, revoked: gone.length };

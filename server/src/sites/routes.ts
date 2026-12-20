@@ -1,6 +1,9 @@
 import express, { Router, type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
-import { LEGACY_AGENT_TOKEN_BOUNDS, SITE_LIMITS as L, SITE_SHEET_DEFAULTS, SITE_VALUE_KEY_RE, type SiteEnrollmentSheet } from '@obligarth/shared';
+import {
+  LEGACY_AGENT_PROVISIONING_MIN_VERSION_CODE, LEGACY_AGENT_TOKEN_BOUNDS, SITE_LIMITS as L, SITE_PROVISIONING_DEFAULTS, SITE_SHEET_DEFAULTS, SITE_VALUE_KEY_RE,
+  type SiteEnrollmentSheet, type SiteProvisioningQr,
+} from '@obligarth/shared';
 import { audit } from '../audit';
 import { AppError } from '../middleware/errorHandler';
 import { adoptHeaderStepUpProof } from '../middleware/captureStepUpProof';
@@ -18,7 +21,10 @@ import {
   siteAfter, siteChanges, siteDetail, sitePolicyImpact, siteRow, siteValueKeys, updateSite, usableSiteInTx, type Visible,
 } from './service';
 import { db } from '../db';
-import { agentApkUrl, enrollmentQrPng, issueEnrollmentToken, tokenLimiter } from '../legacyAgent/tokens';
+import { agentApkUrl, enrollmentQrPng, issueEnrollmentToken, tokenLimiter, tokenView } from '../legacyAgent/tokens';
+import { ProvisioningWifiBody, provisioningApkUrl, provisioningQrJson, provisioningQrPng, provisioningWifi } from '../legacyAgent/provisioningQr';
+import { checkedApk, servedRelease, signerAdmitted } from '../bench/apk.service';
+import { config } from '../config';
 
 // =============================================================================
 // Console API of the sites (lot P1-SITE §2.3), mounted at /api/sites in the tenant of the session; the site of one
@@ -40,6 +46,11 @@ import { agentApkUrl, enrollmentQrPng, issueEnrollmentToken, tokenLimiter } from
 //   POST   /sites/:id/enrollment-sheet  mdm.enrollment.manage: { label?, days?, maxUses? } the printable sheet of the site
 //                                       (lot P1-QR §3.2): a token of the site in its group (30 days, 5 phones by
 //                                       default), its QR code, the sheets of the site still active revoked; shown once
+//   POST   /sites/:id/provisioning-qr   mdm.enrollment.manage: { label?, days?, maxUses?, wifi? } the QR code of Android's
+//                                       setup wizard for a new phone (agent 1.5.7): a token of the site (1 day, 5 phones
+//                                       by default; the sheet of the site keeps working), the public APK of the agent
+//                                       (the version served, 10507 at least: 409 otherwise) and the Wi-Fi typed, which
+//                                       is written in the QR code only (never stored, logged nor audited); shown once
 //   PUT    /mdm/devices/:id/site        devices.manage: { siteId | null }; one device (here or above): free, unless the
 //                                       tenant restricts sites.device_site (opt-in) and its agent policy changes
 // A write that changes what the templates of a site's devices read (code, name, city or values of a site, an import
@@ -92,6 +103,7 @@ const SheetBody = z.object({
   days: z.number().int().min(1).max(LEGACY_AGENT_TOKEN_BOUNDS.daysMax).optional(),
   maxUses: z.number().int().min(1).max(LEGACY_AGENT_TOKEN_BOUNDS.maxUsesMax).optional(),
 }).strict();
+const ProvisioningBody = SheetBody.extend({ wifi: ProvisioningWifiBody.optional() }).strict();
 const isDryRun = (v: unknown): boolean => !(v === 'false' || v === '0' || v === false);
 /** The digest of the dry run a console apply sends back (?digest=), or none. */
 function digestOfQuery(v: unknown): string | undefined {
@@ -275,6 +287,51 @@ export function createSitesRouter(): Router {
       apkUrl, apkQrPng: apkUrl ? await enrollmentQrPng(apkUrl) : null,
     };
     res.setHeader('Cache-Control', 'no-store');
+    res.status(201).json({ success: true, data: out });
+  }));
+
+  // The provisioning QR code of a new phone (agent 1.5.7): the capability, the limiter and the token of the sheet; the
+  // token is an ordinary one of the site (the printed sheet keeps working). Nothing is issued when no version of the
+  // agent can be downloaded by the setup wizard. The Wi-Fi leaves the request as soon as it is read: it reaches the
+  // QR code only (the audit entry says whether one was given).
+  router.post('/:id/provisioning-qr', requireTenantCapability('mdm.enrollment.manage'), tokenLimiter, wrap(async (req, res) => {
+    const tenantId = req.tenantId!;
+    res.setHeader('Cache-Control', 'no-store');
+    // The site of the route first: an unknown one (or another tenant's) answers 404 whatever the body.
+    const site = await siteRow(db, tenantId, String(req.params.id));
+    const b = body(ProvisioningBody, req);
+    if (req.body && typeof req.body === 'object') delete (req.body as Record<string, unknown>).wifi;
+    const wifi = b.wifi ? provisioningWifi(b.wifi) : null;
+    await requireGroupWrite(whoOf(req), site.groupId);
+    // The APK the phone downloads: the version served to new installs (pinned, else the latest of an admitted signer),
+    // by its own public link (?v=<versionCode>: the same file as long as the version is not withdrawn).
+    const release = await servedRelease();
+    if (!release || !signerAdmitted(release.signerSha256) || !(await checkedApk(release)).ok) {
+      throw new AppError(409, 'No version of the agent can be downloaded', 'provisioningAgentUnavailable');
+    }
+    if (release.versionCode < LEGACY_AGENT_PROVISIONING_MIN_VERSION_CODE) {
+      throw new AppError(409, `The agent served (${release.versionName}) cannot be provisioned by QR code`, 'provisioningAgentTooOld',
+        { versionName: release.versionName, minVersionCode: LEGACY_AGENT_PROVISIONING_MIN_VERSION_CODE });
+    }
+    const apkUrl = provisioningApkUrl(config.publicUrl, release.versionCode);
+    if (!apkUrl) throw new AppError(409, 'The public address of the instance must be an https URL', 'provisioningNoPublicUrl');
+    let current = site;
+    const { token } = await issueEnrollmentToken(req, tenantId, {
+      label: b.label ?? `Provisioning ${site.code}`.slice(0, 100), groupId: null, siteId: site.id, siteSheet: false,
+      days: b.days ?? SITE_PROVISIONING_DEFAULTS.days, maxUses: b.maxUses ?? SITE_PROVISIONING_DEFAULTS.maxUses,
+      auditDetails: { provisioning: true, agentVersionCode: release.versionCode, wifi: wifi !== null },
+    }, async (trx) => { current = await usableSiteInTx(trx, tenantId, site.id); });
+    const qrPng = await provisioningQrPng(provisioningQrJson({ apkUrl, signerSha256: release.signerSha256, config: token.config, wifi }));
+    const out: SiteProvisioningQr = {
+      site: { id: current.id, code: current.code, name: current.name, city: current.city },
+      // The view only: neither the secret nor the configuration (they are in the image).
+      token: tokenView({
+        id: token.id, public_id: token.publicId, label: token.label, group_id: token.groupId, max_uses: token.maxUses, uses: token.uses,
+        expires_at: token.expiresAt, revoked_at: token.revokedAt, created_at: token.createdAt, last_used_at: token.lastUsedAt, origin: token.origin,
+        site_id: token.siteId, site_sheet: token.siteSheet,
+      }),
+      qrPng, agent: { versionCode: release.versionCode, versionName: release.versionName }, wifi: wifi !== null,
+    };
     res.status(201).json({ success: true, data: out });
   }));
 

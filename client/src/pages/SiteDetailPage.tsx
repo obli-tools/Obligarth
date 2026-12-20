@@ -3,7 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import toast from 'react-hot-toast';
 import { clsx } from 'clsx';
-import { Archive, ArchiveRestore, ArrowLeft, FolderOpen, MapPin, MonitorSmartphone, Pencil, Phone, Plus, QrCode, Smartphone, Unlink } from 'lucide-react';
+import { Archive, ArchiveRestore, ArrowLeft, FolderOpen, MapPin, MonitorSmartphone, PackageOpen, Pencil, Phone, Plus, QrCode, Smartphone, Unlink } from 'lucide-react';
 import type { SiteDetail, SiteDeviceView } from '@obligarth/shared';
 import { sitesApi } from '@/api/sites.api';
 import { isStepUpHandled } from '@/api/client';
@@ -19,6 +19,7 @@ import { FileNotCreatedBadge, SiteCountsPills, SiteStateBadge, SortHeader, compa
 import { SiteEditDialog, siteErrorMessage } from '@/components/sites/SiteEditDialog';
 import { SiteSheetDialog } from '@/components/sites/SiteSheetDialog';
 import { SiteScreenQrDialog } from '@/components/sites/SiteScreenQrDialog';
+import { SiteProvisioningDialog } from '@/components/sites/SiteProvisioningDialog';
 import { anonymize } from '@/utils/anonymize';
 import { apiErrorMessage } from '@/utils/apiError';
 
@@ -48,6 +49,8 @@ export function SiteDetailPage() {
   // The QR code on screen (no printing): for the platform's users (the MSP technicians), on top of the capability.
   const canScreenQr = canEnroll && isAdmin();
   const [screenOpen, setScreenOpen] = useState(false);
+  // The provisioning QR code of a new phone (Android's setup wizard): a token too, the capability of the sheet.
+  const [provisioningOpen, setProvisioningOpen] = useState(false);
   const sort = useSort<PhoneSort>('state');
 
   const load = useCallback(() => {
@@ -116,6 +119,11 @@ export function SiteDetailPage() {
               {canEnroll && !archived && (
                 <Button size="sm" onClick={() => setSheetOpen(true)}>
                   <QrCode className="mr-1 h-4 w-4" />{t('sites.enroll') || 'Enroll a phone'}
+                </Button>
+              )}
+              {canEnroll && !archived && (
+                <Button size="sm" variant="secondary" onClick={() => setProvisioningOpen(true)}>
+                  <PackageOpen className="mr-1 h-4 w-4" />{t('sites.provisioning.button') || 'New phone (provisioning QR code)'}
                 </Button>
               )}
               {canScreenQr && !archived && (
@@ -210,6 +218,7 @@ export function SiteDetailPage() {
       {groupMove.dialog}
       {sheetOpen && <SiteSheetDialog site={site} onClose={() => setSheetOpen(false)} />}
       {screenOpen && <SiteScreenQrDialog site={site} onClose={() => setScreenOpen(false)} />}
+      {provisioningOpen && <SiteProvisioningDialog site={site} onClose={() => setProvisioningOpen(false)} />}
       <SiteEditDialog open={editOpen} site={site} onClose={() => setEditOpen(false)} onSaved={(s) => { setSite(s); setEditOpen(false); }} />
       <AddPhonesDialog open={addOpen} site={site} onClose={() => setAddOpen(false)}
         onAdd={async (ids) => { setAddOpen(false); await siteChange.change(() => sitesApi.attach(site.id, ids)); }} />

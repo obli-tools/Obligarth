@@ -765,7 +765,10 @@
     "policyVersionChanged": "Wersja zmieniła się od podglądu: przejrzyj ją ponownie.",
     "twoFactorSetupRequired": "Wymagany jest drugi składnik: najpierw skonfiguruj aplikację uwierzytelniającą w swoim profilu.",
     "packageNotConfirmed": "Ten plik APK został odesłany przez urządzenie: potwierdź go na karcie Pakiety agenta Android przed instalacją.",
-    "capabilityMissing": "Twój zespół nie ma uprawnienia wymaganego przez tę akcję."
+    "capabilityMissing": "Twój zespół nie ma uprawnienia wymaganego przez tę akcję.",
+    "provisioningAgentUnavailable": "No version of the agent can be downloaded by a new phone: upload a version of Obligarth Agent first.",
+    "provisioningAgentTooOld": "The version of the agent offered to new phones ({{versionName}}) cannot be installed by QR code: version 1.5.7 or later is needed.",
+    "provisioningNoPublicUrl": "The public address of the instance must be an https address for a phone to download the agent."
   },
   "sites": {
     "title": "Sites",
@@ -970,6 +973,35 @@
       "exitFull": "Leave full screen",
       "onceWarning": "The QR code is shown only once: once this window is closed, create a new one. Do not show it to anyone outside the company: it enrolls phones into your fleet.",
       "step": "Tap \"Scan the enrollment QR code\" and point the camera at this screen.",
+      "validUntil_one": "Valid until {{date}}, for {{count}} phone.",
+      "validUntil_other": "Valid until {{date}}, for {{count}} phones."
+    },
+    "provisioning": {
+      "button": "New phone (provisioning QR code)",
+      "defaultLabel": "Provisioning {{code}}",
+      "title": "New phone at {{name}}",
+      "create": "Show the QR code",
+      "intro": "For a phone out of its box or reset to factory settings: it scans this QR code from its welcome screen, installs Obligarth Agent, becomes a company-owned device and enrolls into the site on its own. The printed sheet of the site keeps working.",
+      "wifiTitle": "Wi-Fi of the phone (optional)",
+      "wifiHint": "The phone joins this network to download the agent. Written in the QR code only: Obligarth keeps nothing of it. Leave the name empty to choose the network on the phone.",
+      "ssid": "Network name (SSID)",
+      "security": "Security",
+      "securityWpa": "WPA / WPA2",
+      "securityWep": "WEP",
+      "securityNone": "Open",
+      "password": "Wi-Fi password",
+      "showPassword": "Show the password",
+      "hidePassword": "Hide the password",
+      "hidden": "Hidden network",
+      "readyTitle": "Scan this QR code from the welcome screen of the phone",
+      "onceWarning": "The QR code is shown only once: once this window is closed, create a new one. It enrolls phones into your fleet: show it to nobody outside the company.",
+      "onceWarningWifi": "The QR code is shown only once: once this window is closed, create a new one. It holds the Wi-Fi password and enrolls phones into your fleet: do not photograph it, and show it to nobody outside the company.",
+      "agentVersion": "The phone installs Obligarth Agent {{version}}.",
+      "qrAlt": "Provisioning QR code",
+      "step1": "Take a phone out of its box, or reset to factory settings, and switch it on: it shows its welcome screen.",
+      "step2": "Tap 6 times on the same spot of the welcome screen: the QR code reader opens.",
+      "step3": "Point the camera at this QR code, then follow the screens of the phone.",
+      "step4": "Wait for the end of the setup: the notification \"Obligarth Agent enrolled\" appears and the phone shows up in the list of the site.",
       "validUntil_one": "Valid until {{date}}, for {{count}} phone.",
       "validUntil_other": "Valid until {{date}}, for {{count}} phones."
     }
