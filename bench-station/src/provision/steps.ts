@@ -17,6 +17,7 @@ import { AdbListError, DeviceGoneError, type AdbResult, type AdbRunner } from '.
 import { BenchApiError, type AppsPlanRequest, type BenchApi, type BenchTarget, type PlanAnswer, type ProvisioningState, type StepEntry } from '../benchApi';
 import { redact } from '../redact';
 import { ensureAppApk, ensureServedApk, signerOfApk, splitFilesOf, type ServedAgent } from './apk';
+import { CLOCK_LABELS, HomeScreen, SAMSUNG_LAUNCHER } from './homeScreen';
 
 /**
  * Obligarth bench station — the provisioning sequence of ONE device (lot BANC §6), driven by an AdbRunner and a
@@ -129,6 +130,8 @@ export interface AppsView {
  *  protected package or the agent / the device owner or an active administrator / an app of the install list). */
 export type AppRemoveCode = 'app_removed' | 'app_removed_for_user' | 'app_remove_failed' | 'app_remove_protected' | 'app_remove_admin'
   | 'app_remove_required';
+/** 1.0.20, owner request of 20/12/2026: the screen goes to sleep after 3 minutes (screenSettings). */
+const SCREEN_OFF_TIMEOUT_MS = 180_000;
 /** The packages removed in one pass, at most (a policy lists 64 at most). */
 const REMOVE_MAX = 64;
 /** The package names of one journal entry, at most (the bound of detail.packages of the route). */
@@ -429,6 +432,7 @@ export class ProvisionRun {
     } finally {
       for (const s of BENCH_STEP_IDS) if (this.steps[s].status === 'running') this.steps[s] = { status: 'pending', code: null };
       if (this.apps) { this.apps.current = null; this.apps.removing = null; }
+      await this.screenRestore();
       this.busy = false;
       await this.flush().catch(() => undefined);
       this.d.onChange?.();
@@ -541,6 +545,7 @@ export class ProvisionRun {
     }
     await this.detect();
     await this.identify();
+    await this.screenSettings();
     // Before anything else: apps an earlier run left disabled (unplugged, station relaunched) are enabled again.
     await this.restoreHidden();
     // Owner request of 28/11/2026: the other MDMs go first, before the agent is even looked at.
@@ -566,6 +571,7 @@ export class ProvisionRun {
     await this.flush();
     if (!this.done('apps')) await this.installApps();
     await this.applyGrants();
+    await this.arrangeHome();
     await this.finalize();
   }
 
@@ -576,6 +582,7 @@ export class ProvisionRun {
     await this.d.requireApproved();
     await this.detect();
     await this.identify();
+    await this.screenSettings();
     await this.restoreHidden();
     await this.removeOtherMdms();
     await this.agentCheck();
@@ -590,6 +597,7 @@ export class ProvisionRun {
     await this.flush();
     if (!this.done('apps')) await this.installApps();
     await this.applyGrants();
+    await this.arrangeHome();
     await this.finalize();
   }
 
@@ -1539,6 +1547,7 @@ export class ProvisionRun {
    *  is started through it once the apps are in place (the app asks its launcher to pin it). Best effort: nothing
    *  journaled, never a reservation; once per package and per card. */
   private async pinShortcuts(apps: BenchRequiredAppView[]): Promise<void> {
+    let samsung: boolean | null = null;
     for (const app of apps) {
       const pkg = app.packageName;
       if (this.pinned.has(pkg) || this.appResults.get(app.packageId.toLowerCase()) !== 'app_installed' || !PACKAGE_RE.test(pkg)) continue;
@@ -1549,6 +1558,14 @@ export class ProvisionRun {
         const component = lines[lines.length - 1] ?? '';
         if (r.code !== 0 || r.timedOut || parseResolvedActivity(r.stdout) !== pkg || !/^[A-Za-z0-9_.]+\/[A-Za-z0-9_.$]+$/.test(component)) continue;
         this.pinned.add(pkg);
+        // 1.0.20: One UI puts a pinned shortcut on its second page; its icon is dragged onto the first one instead
+        // (arrangeHome), by the label of the app.
+        if (samsung === null) samsung = (await this.homePackageOnce()) === SAMSUNG_LAUNCHER;
+        const label = String(app.label ?? '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 100);
+        if (samsung) {
+          if (label && !this.homeLabels.includes(label)) this.homeLabels.push(label);
+          continue;
+        }
         await this.sh(['input', 'keyevent', 'KEYCODE_WAKEUP']);
         await this.sh(['wm', 'dismiss-keyguard']);
         await this.sh(['input', 'keyevent', 'KEYCODE_HOME']);
@@ -1558,6 +1575,57 @@ export class ProvisionRun {
         if (err instanceof DeviceGoneError) throw err;
         this.raw.push(redact(`[apps] ${pkg}: shortcut not asked (${err instanceof Error ? err.message.slice(0, 80) : 'error'})`));
       }
+    }
+  }
+
+  /** The labels dragged onto the first page of a Samsung Home screen (pinShortcuts), the Clock after them. */
+  private homeLabels: string[] = [];
+  private homeArranged = false;
+  private stayOnSet = false;
+
+  /**
+   * 1.0.20, owner requests of 20/12/2026: the screen goes to sleep after 3 minutes (the A17 come with 30 s); and while
+   * the card runs, the screen stays on as long as the device is plugged in (the lock code the agent sets would stop the
+   * Home screen arranged at the end), put back to « never » by screenRestore (finalize, before the ADB cut, and at the
+   * end of every run: a hold or a failure leaves nothing on). Best effort.
+   */
+  private async screenSettings(): Promise<void> {
+    try {
+      await this.sh(['settings', 'put', 'system', 'screen_off_timeout', String(SCREEN_OFF_TIMEOUT_MS)]);
+      const r = await this.sh(['settings', 'put', 'global', 'stay_on_while_plugged_in', '7']);
+      this.stayOnSet = r.code === 0 && !r.timedOut;
+    } catch (err) {
+      if (err instanceof DeviceGoneError) throw err;
+    }
+  }
+
+  private async screenRestore(): Promise<void> {
+    if (!this.stayOnSet) return;
+    this.stayOnSet = false;
+    try {
+      await this.sh(['settings', 'put', 'global', 'stay_on_while_plugged_in', '0']);
+    } catch {
+      /* the device is gone: it sleeps once unplugged anyway, and the next run puts it back */
+    }
+  }
+
+  /** 1.0.20 (homeScreen.ts): the Home screen of a Samsung arranged, then the notifications of the preparation cleared;
+   *  once per card, best effort, written in the raw log only. */
+  private async arrangeHome(): Promise<void> {
+    if (this.homeArranged) return;
+    this.homeArranged = true;
+    try {
+      if ((await this.homePackageOnce()) !== SAMSUNG_LAUNCHER) return;
+      const home = new HomeScreen({
+        sh: (argv, timeoutMs) => this.d.runner.shell(this.serial, argv, { timeoutMs }),
+        sleep: this.sleep,
+        log: (line) => { this.raw.push(redact(line).slice(0, 400)); if (this.raw.length > 400) this.raw.splice(0, this.raw.length - 400); },
+      });
+      const r = await home.arrange([...this.homeLabels, CLOCK_LABELS[0]]);
+      this.raw.push(`[home] first page: ${r.placed.join(', ') || 'nothing placed'}; clock widget ${r.widget ? 'yes' : 'no'}; notifications ${r.notifications ? 'cleared' : 'left'}`);
+    } catch (err) {
+      if (err instanceof DeviceGoneError) throw err;
+      this.raw.push(redact(`[home] not arranged (${err instanceof Error ? err.message.slice(0, 80) : 'error'})`));
     }
   }
 
@@ -1575,7 +1643,14 @@ export class ProvisionRun {
    *  the names the station protects stay the guard then. */
   private async homePackage(): Promise<string | null> {
     const r = await this.sh(['cmd', 'package', 'resolve-activity', '--brief', '-a', 'android.intent.action.MAIN', '-c', 'android.intent.category.HOME']);
-    return r.code === 0 && !r.timedOut ? parseResolvedActivity(r.stdout) : null;
+    this.homeRead = r.code === 0 && !r.timedOut ? parseResolvedActivity(r.stdout) : null;
+    return this.homeRead;
+  }
+
+  /** The last reading of homePackage in this card (undefined: none yet); the Home screen steps read it once. */
+  private homeRead: string | null | undefined = undefined;
+  private async homePackageOnce(): Promise<string | null> {
+    return this.homeRead !== undefined ? this.homeRead : this.homePackage();
   }
 
   /**
@@ -1867,6 +1942,7 @@ ${r.stderr}`.trim();
     this.outcome = 'completed';
     // « Terminé avec réserves » (lot BANC-A): an app was not installed; the device is enrolled all the same.
     this.tone = this.apps && (this.apps.failed.length > 0 || this.apps.removeFailed.length > 0) ? 'warn' : 'ok';
+    await this.screenRestore();
     if (cut) {
       // ONE script: the second of two calls would die with ADB. The device then leaves adb: expected. The cut is
       // acquired only when the agent reports adbEnabled=false.

@@ -1,0 +1,418 @@
+import { DeviceGoneError, type AdbResult } from '../adb/runner';
+
+/**
+ * 1.0.20, owner requests of 20/12/2026: the Home screen of a Samsung phone (One UI Home) set at the bench, then the
+ * notifications of the preparation cleared.
+ *
+ * One UI places what a button adds (the pin dialog of a shortcut, « Ajouter » of the widget picker) from the SECOND page
+ * on, even when the first one has room: only a drag lands on the first page (the default one). So:
+ *  - the apps asked (the required apps declaring `<package>.action.PIN_SHORTCUT`, and the Clock) are dragged from the
+ *    Apps screen: a long press there brings the Home screen up on its default page, the icon is dropped on a free cell of
+ *    it (the last row first), the page read in the middle of the drag (`uiautomator dump`);
+ *  - their copies on the other pages are removed (long press, « Supprimer »), then a page left empty;
+ *  - the clock widget « Horloge numérique » 4x2 is dragged from the widget picker (searched by its name) onto the first
+ *    free 4x2 block of the default page (the top). Its previews tick every second: nothing can be read once they show
+ *    (`uiautomator` never gets an idle state), so the preview is reached by its offset from the result found, and the
+ *    widget comes last;
+ *  - the notification shade is opened and « Effacer » pressed (the ongoing ones, such as the agent's, stay).
+ * Best effort, all of it: what could not be done is written in the raw log, never a reservation nor a failure. Only with
+ * the Samsung launcher, the keyguard not shown; the widget is searched by its French name.
+ */
+
+export const SAMSUNG_LAUNCHER = 'com.sec.android.app.launcher';
+export const CLOCK_LABELS = ['Horloge', 'Clock'];
+const UI_FILE = '/data/local/tmp/obligarth-ui.xml';
+/** Measured on One UI 7 (Galaxy A17, 1080x2340, 450 dpi): the 4x2 preview of « Horloge numérique » is centred 519 dp
+ *  below the bottom of the result's label, once the result is opened. */
+const WIDGET_4X2_BELOW_DP = 519;
+const WIDGET_SEARCH = 'Horloge%snum';
+const REMOVE_RE = /^(Supprimer|Remove)\b/;
+
+export interface UiNode { text: string; id: string; cls: string; desc: string; x1: number; y1: number; x2: number; y2: number }
+
+const cx = (n: UiNode): number => Math.round((n.x1 + n.x2) / 2);
+const cy = (n: UiNode): number => Math.round((n.y1 + n.y2) / 2);
+
+const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+function decode(s: string): string {
+  return s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e: string) => {
+    if (e[0] === '#') {
+      const n = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+      return Number.isFinite(n) && n > 0 && n < 0x110000 ? String.fromCodePoint(n) : m;
+    }
+    return ENTITIES[e.toLowerCase()] ?? m;
+  });
+}
+
+/** The nodes of a `uiautomator dump` (only those with bounds). */
+export function parseUi(xml: string): UiNode[] {
+  const out: UiNode[] = [];
+  for (const m of xml.matchAll(/<node\b([^>]*?)\/?>/g)) {
+    const attrs = m[1];
+    const get = (k: string): string => {
+      const r = new RegExp(`(?:^|\\s)${k}="([^"]*)"`).exec(attrs);
+      return r ? decode(r[1]) : '';
+    };
+    const b = /^\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]$/.exec(get('bounds'));
+    if (!b) continue;
+    out.push({ text: get('text'), id: get('resource-id'), cls: get('class'), desc: get('content-desc'), x1: +b[1], y1: +b[2], x2: +b[3], y2: +b[4] });
+  }
+  // An icon without a description takes the text of its label (the TextView :id/icon inside it).
+  for (const n of out) {
+    if (n.desc || !/:id\/(icon_container|folder_icon_container)$/.test(n.id)) continue;
+    const t = out.find((m) => m.id.endsWith(':id/icon') && m.text && cx(m) > n.x1 && cx(m) < n.x2 && cy(m) > n.y1 && cy(m) < n.y2);
+    if (t) n.desc = t.text;
+  }
+  return out;
+}
+
+
+export interface Grid { x: number; y: number; w: number; h: number; cols: number; rows: number; used: boolean[][] }
+
+/** The cell layout of the page on screen (the widest: the neighbours only peek at the edges), its grid from the size of
+ *  one icon (one icon = one cell; 4x6 when the page has none), the cells its icons, folders and widgets hold. */
+export function gridOf(nodes: UiNode[]): Grid | null {
+  const layouts = nodes.filter((n) => n.id.endsWith(':id/wsCellLayout') && n.x2 > n.x1 && n.y2 > n.y1);
+  if (!layouts.length) return null;
+  const L = layouts.reduce((a, b) => (b.x2 - b.x1 > a.x2 - a.x1 ? b : a));
+  const inside = (n: UiNode): boolean => cx(n) > L.x1 && cx(n) < L.x2 && cy(n) > L.y1 && cy(n) < L.y2;
+  const icons = nodes.filter((n) => /:id\/(icon_container|folder_icon_container)$/.test(n.id) && inside(n));
+  const widgets = nodes.filter((n) => n.cls === 'android.appwidget.AppWidgetHostView' && inside(n));
+  const W = L.x2 - L.x1;
+  const H = L.y2 - L.y1;
+  const ref = icons.find((n) => n.x2 > n.x1 && n.y2 > n.y1);
+  const cols = ref ? Math.min(8, Math.max(1, Math.round(W / (ref.x2 - ref.x1)))) : 4;
+  const rows = ref ? Math.min(10, Math.max(1, Math.round(H / (ref.y2 - ref.y1)))) : 6;
+  const w = W / cols;
+  const h = H / rows;
+  const used = Array.from({ length: rows }, () => Array<boolean>(cols).fill(false));
+  for (const n of [...icons, ...widgets]) {
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const px = L.x1 + (c + 0.5) * w;
+        const py = L.y1 + (r + 0.5) * h;
+        if (px > n.x1 && px < n.x2 && py > n.y1 && py < n.y2) used[r][c] = true;
+      }
+    }
+  }
+  return { x: L.x1, y: L.y1, w, h, cols, rows, used };
+}
+
+/** What the page on screen holds (its icons, folders and widgets, with their places): two readings of the same page
+ *  give the same signature. */
+export function pageSignature(nodes: UiNode[]): string {
+  const layouts = nodes.filter((n) => n.id.endsWith(':id/wsCellLayout') && n.x2 > n.x1);
+  if (!layouts.length) return '';
+  const L = layouts.reduce((a, b) => (b.x2 - b.x1 > a.x2 - a.x1 ? b : a));
+  return nodes.filter((n) => (/:id\/(icon_container|folder_icon_container)$/.test(n.id) || n.cls === 'android.appwidget.AppWidgetHostView')
+    && cx(n) > L.x1 && cx(n) < L.x2 && cy(n) > L.y1 && cy(n) < L.y2).map((n) => `${n.desc}@${n.x1},${n.y1}`).sort().join('|');
+}
+
+/** A free cell for an icon: the last row first, left to right, then the rows above. Its centre. */
+export function freeCell(g: Grid): [number, number] | null {
+  for (let r = g.rows - 1; r >= 0; r--) {
+    for (let c = 0; c < g.cols; c++) if (!g.used[r][c]) return [Math.round(g.x + (c + 0.5) * g.w), Math.round(g.y + (r + 0.5) * g.h)];
+  }
+  return null;
+}
+
+/** The first free block of sx x sy cells from the top, left to right: its centre and its top-left cell's centre. */
+export function freeBlock(g: Grid, sx: number, sy: number): { centre: [number, number]; first: [number, number] } | null {
+  for (let r = 0; r + sy <= g.rows; r++) {
+    for (let c = 0; c + sx <= g.cols; c++) {
+      let free = true;
+      for (let i = 0; i < sy && free; i++) for (let j = 0; j < sx && free; j++) if (g.used[r + i][c + j]) free = false;
+      if (free) {
+        return {
+          centre: [Math.round(g.x + (c + sx / 2) * g.w), Math.round(g.y + (r + sy / 2) * g.h)],
+          first: [Math.round(g.x + (c + 0.5) * g.w), Math.round(g.y + (r + 0.5) * g.h)],
+        };
+      }
+    }
+  }
+  return null;
+}
+
+const labelOf = (n: UiNode, label: string): boolean => n.desc === label || n.desc.startsWith(`${label},`);
+
+export interface HomeDeps {
+  /** `adb shell <argv>` on the card's device, without the raw log (the dumps are long). */
+  sh(argv: string[], timeoutMs?: number): Promise<AdbResult>;
+  sleep(ms: number): Promise<void>;
+  /** One line of the raw log of the card. */
+  log(line: string): void;
+}
+
+export interface HomeResult { placed: string[]; widget: boolean; notifications: boolean }
+
+export class HomeScreen {
+  private W = 1080;
+  private H = 2340;
+  private dp = 2.8125;
+  private anims: string[] = [];
+
+  constructor(private readonly d: HomeDeps) {}
+
+  private run(script: string, timeoutMs = 30_000): Promise<AdbResult> {
+    return this.d.sh(['sh', '-c', script], timeoutMs);
+  }
+
+  private async dump(): Promise<UiNode[] | null> {
+    const r = await this.run(`rm -f ${UI_FILE}; uiautomator dump ${UI_FILE} >/dev/null 2>&1; cat ${UI_FILE} 2>/dev/null; rm -f ${UI_FILE}`, 45_000);
+    if (r.timedOut || !r.stdout.includes('<hierarchy')) return null;
+    const nodes = parseUi(r.stdout);
+    return nodes.length ? nodes : null;
+  }
+
+  private async tap(n: UiNode): Promise<void> {
+    await this.run(`input tap ${cx(n)} ${cy(n)}`);
+  }
+
+  private async home(): Promise<void> {
+    await this.run('input keyevent KEYCODE_HOME');
+    await this.d.sleep(700);
+    await this.run('input keyevent KEYCODE_HOME');
+    await this.d.sleep(1000);
+  }
+
+  /** Everything, in its order. Never throws but for a device gone. */
+  async arrange(labels: string[]): Promise<HomeResult> {
+    const res: HomeResult = { placed: [], widget: false, notifications: false };
+    let prepared = false;
+    try {
+      prepared = await this.prepare();
+      if (prepared) {
+        res.placed = await this.placeIcons(labels);
+        await this.removeCopies(res.placed);
+        res.widget = await this.addClockWidget();
+      }
+      res.notifications = await this.clearNotifications();
+    } catch (err) {
+      if (err instanceof DeviceGoneError) throw err;
+      this.d.log(`[home] stopped: ${err instanceof Error ? err.message.slice(0, 80) : 'error'}`);
+    } finally {
+      if (prepared) {
+        try { await this.restore(); } catch (err) { if (err instanceof DeviceGoneError) throw err; }
+      }
+    }
+    return res;
+  }
+
+  /** The size and density read, the animations off (saved), the screen on, at home; false when the keyguard stays. */
+  async prepare(): Promise<boolean> {
+    const s = await this.run('wm size; wm density');
+    const size = [...s.stdout.matchAll(/size:\s*(\d+)x(\d+)/g)].pop();
+    const dens = [...s.stdout.matchAll(/density:\s*(\d+)/g)].pop();
+    if (size) { this.W = +size[1]; this.H = +size[2]; }
+    if (dens) this.dp = +dens[1] / 160;
+    await this.run('input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard');
+    await this.d.sleep(800);
+    const k = await this.run("dumpsys window | grep -o 'isKeyguardShowing=[a-z]*' | head -1");
+    if (/=true/.test(k.stdout)) {
+      this.d.log('[home] the screen is locked: the Home screen is left as it is');
+      return false;
+    }
+    const a = await this.run('settings get global animator_duration_scale; settings get global transition_animation_scale; settings get global window_animation_scale');
+    this.anims = a.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(0, 3);
+    await this.run('settings put global animator_duration_scale 0; settings put global transition_animation_scale 0; settings put global window_animation_scale 0');
+    await this.home();
+    return true;
+  }
+
+  async restore(): Promise<void> {
+    const keys = ['animator_duration_scale', 'transition_animation_scale', 'window_animation_scale'];
+    const cmds = keys.map((k, i) => {
+      const v = this.anims[i];
+      return v && /^\d+(\.\d+)?$/.test(v) ? `settings put global ${k} ${v}` : `settings delete global ${k}`;
+    });
+    await this.run(cmds.join('; '));
+    await this.run('input keyevent KEYCODE_HOME');
+  }
+
+  private onDefaultPage(nodes: UiNode[], label: string): boolean {
+    const layouts = nodes.filter((n) => n.id.endsWith(':id/wsCellLayout'));
+    if (!layouts.length) return false;
+    const L = layouts.reduce((a, b) => (b.x2 - b.x1 > a.x2 - a.x1 ? b : a));
+    return nodes.some((n) => /:id\/icon_container$/.test(n.id) && labelOf(n, label) && cx(n) > L.x1 && cx(n) < L.x2 && cy(n) > L.y1 && cy(n) < L.y2);
+  }
+
+  /** The icon in the Apps screen: opened from home, back to its first page, then page by page. */
+  private async findInDrawer(label: string): Promise<UiNode | null> {
+    const { W, H } = this;
+    await this.home();
+    await this.run(`input swipe ${W / 2} ${Math.round(H * 0.7)} ${W / 2} ${Math.round(H * 0.2)} 250`);
+    await this.d.sleep(1200);
+    for (let i = 0; i < 3; i++) {
+      await this.run(`input swipe ${Math.round(W * 0.15)} ${Math.round(H / 2)} ${Math.round(W * 0.85)} ${Math.round(H / 2)} 250`);
+      await this.d.sleep(500);
+    }
+    let last = '';
+    for (let p = 0; p < 8; p++) {
+      const nodes = await this.dump();
+      if (!nodes || !nodes.some((n) => n.id.endsWith(':id/apps_screen'))) return null;
+      const icons = nodes.filter((n) => /:id\/(icon_container|folder_icon_container)$/.test(n.id));
+      const hit = icons.find((n) => labelOf(n, label));
+      if (hit) return hit;
+      const sig = icons.map((n) => n.desc).join('|');
+      if (sig === last) return null;
+      last = sig;
+      await this.run(`input swipe ${Math.round(W * 0.85)} ${Math.round(H / 2)} ${Math.round(W * 0.15)} ${Math.round(H / 2)} 250`);
+      await this.d.sleep(700);
+    }
+    return null;
+  }
+
+  /** Each label on the default page, dragged from the Apps screen when it is not there yet. The labels there at the end. */
+  async placeIcons(labels: string[]): Promise<string[]> {
+    const { W, H } = this;
+    const placed: string[] = [];
+    for (const label of labels) {
+      await this.home();
+      const page = await this.dump();
+      if (!page) { this.d.log('[home] the Home screen could not be read'); return placed; }
+      if (this.onDefaultPage(page, label)) { placed.push(label); continue; }
+      const icon = await this.findInDrawer(label);
+      if (!icon) { this.d.log(`[home] ${label}: not found in the Apps screen`); continue; }
+      const x = cx(icon);
+      const y = cy(icon);
+      // Long press, then up to the top bar (« Annuler »): the Home screen shows its default page, nothing is hovered while
+      // it is read.
+      const top = Math.round(H * 0.025);
+      await this.run(`input motionevent DOWN ${x} ${y}; sleep 1.2; input motionevent MOVE ${x + 10} ${y - 15}; input motionevent MOVE ${x + 30} ${y - 150}; input motionevent MOVE ${W / 2} ${Math.round(H * 0.15)}; input motionevent MOVE ${W / 2} ${top}; sleep 1.5`);
+      const during = await this.dump();
+      const g = during ? gridOf(during) : null;
+      const cell = g ? freeCell(g) : null;
+      if (!cell) {
+        // Dropped on « Annuler »: nothing changes.
+        await this.run(`sleep 0.5; input motionevent UP ${W / 2} ${top}`);
+        this.d.log(`[home] ${label}: no free cell on the first page`);
+        await this.d.sleep(1000);
+        continue;
+      }
+      const [tx, ty] = cell;
+      // From the bar straight into the free cell: no occupied cell hovered on the way (a hover pushes what is there).
+      await this.run(`input motionevent MOVE ${tx} ${ty - Math.round(14 * this.dp)}; sleep 1; input motionevent MOVE ${tx} ${ty}; sleep 0.8; input motionevent UP ${tx} ${ty}`);
+      await this.d.sleep(1500);
+      await this.home();
+      const after = await this.dump();
+      if (after && this.onDefaultPage(after, label)) placed.push(label);
+      else this.d.log(`[home] ${label}: not found on the first page after the drop`);
+    }
+    return placed;
+  }
+
+  /** The copies of the labels on the pages after the default one removed (long press, « Supprimer »), then a page left
+   *  empty (the edit mode, its trash button at the top). */
+  async removeCopies(labels: string[]): Promise<void> {
+    if (!labels.length) return;
+    const { W, H } = this;
+    await this.home();
+    const first = await this.dump();
+    const total = Math.max(0, ...(first ?? []).map((n) => /\bPage\s+\d+\s+(?:sur|of)\s+(\d+)/i.exec(n.desc)).filter((m): m is RegExpExecArray => !!m).map((m) => +m[1]));
+    // What the default page shows: a page that shows the same is the default page still (the swipe did nothing), never
+    // a page to remove anything from.
+    if (!first) return;
+    const firstSig = pageSignature(first);
+    for (let p = 2; p <= Math.min(total, 6); p++) {
+      await this.run(`input swipe ${Math.round(W * 0.88)} ${Math.round(H / 2)} ${Math.round(W * 0.12)} ${Math.round(H / 2)} 250`);
+      await this.d.sleep(1000);
+      for (let k = 0; k < 6; k++) {
+        const nodes = await this.dump();
+        const g = nodes ? gridOf(nodes) : null;
+        if (!nodes || !g) return;
+        if (pageSignature(nodes) === firstSig) { this.d.log(`[home] page ${p}: still the first page, nothing removed`); await this.home(); return; }
+        const inPage = (n: UiNode): boolean => cx(n) > g.x && cx(n) < g.x + g.cols * g.w && cy(n) > g.y && cy(n) < g.y + g.rows * g.h;
+        const copy = nodes.find((n) => /:id\/icon_container$/.test(n.id) && inPage(n) && labels.some((l) => labelOf(n, l)));
+        if (!copy) {
+          // A page left empty: removed, and the pages after it are not looked at (they moved by one).
+          if (!g.used.some((row) => row.some(Boolean))) { await this.deleteEmptyPage(g); return; }
+          break;
+        }
+        await this.run(`input swipe ${cx(copy)} ${cy(copy)} ${cx(copy)} ${cy(copy)} 1200`);
+        await this.d.sleep(1000);
+        const menu = await this.dump();
+        const remove = menu?.find((n) => /:id\/global_option_item$/.test(n.id) && REMOVE_RE.test(n.desc));
+        if (!remove) { await this.run('input keyevent KEYCODE_BACK'); this.d.log(`[home] ${copy.desc}: no « Supprimer » on its menu`); return; }
+        await this.tap(remove);
+        await this.d.sleep(1200);
+        this.d.log(`[home] ${copy.desc}: copy removed from page ${p}`);
+      }
+    }
+    await this.home();
+  }
+
+  private async deleteEmptyPage(g: Grid): Promise<void> {
+    await this.run(`input swipe ${Math.round(g.x + g.cols * g.w / 2)} ${Math.round(g.y + g.rows * g.h / 2)} ${Math.round(g.x + g.cols * g.w / 2)} ${Math.round(g.y + g.rows * g.h / 2)} 1200`);
+    await this.d.sleep(1200);
+    const nodes = await this.dump();
+    const del = nodes?.find((n) => n.y2 < this.H * 0.2 && n.x1 > this.W / 2 && (/delete|remove/i.test(n.id) || REMOVE_RE.test(n.desc)));
+    if (del) { await this.tap(del); await this.d.sleep(1200); this.d.log('[home] empty page removed'); }
+    else this.d.log('[home] empty page left (no delete button found)');
+    await this.home();
+  }
+
+  /** « Horloge numérique » 4x2 on the first free 4x2 block of the default page; nothing when a digital clock widget is
+   *  already there (on any page). */
+  async addClockWidget(): Promise<boolean> {
+    const { W, H } = this;
+    const hasWidget = async (): Promise<boolean> => /com\.sec\.android\.app\.clockpackage\/[\w.$]*[Dd]igital[Cc]lock/.test((await this.run('dumpsys appwidget')).stdout);
+    if (await hasWidget()) return true;
+    await this.home();
+    const page = await this.dump();
+    const g = page ? gridOf(page) : null;
+    const block = g ? freeBlock(g, Math.min(4, g.cols), 2) : null;
+    if (!block) { this.d.log('[home] clock widget: no free 4x2 block on the first page'); return false; }
+    // The edit mode by a long press on an empty cell, then « Widgets ».
+    await this.run(`input swipe ${block.first[0]} ${block.first[1]} ${block.first[0]} ${block.first[1]} 1200`);
+    await this.d.sleep(1200);
+    const edit = await this.dump();
+    const widgets = edit?.find((n) => n.text === 'Widgets');
+    if (!widgets) { this.d.log('[home] clock widget: no « Widgets » in the edit mode'); await this.home(); return false; }
+    await this.tap(widgets);
+    await this.d.sleep(2000);
+    const picker = await this.dump();
+    const search = picker?.find((n) => n.id.endsWith(':id/searchView'));
+    if (!search) { this.d.log('[home] clock widget: no search in the picker'); await this.home(); return false; }
+    await this.tap(search);
+    await this.d.sleep(1200);
+    await this.run(`input text ${WIDGET_SEARCH}`);
+    await this.d.sleep(1500);
+    const results = await this.dump();
+    const header = results?.find((n) => n.id.endsWith(':id/header_label') && CLOCK_LABELS.includes(n.text));
+    if (!header) { this.d.log('[home] clock widget: « Horloge numérique » not found'); await this.home(); return false; }
+    await this.tap(header);
+    await this.d.sleep(2500);
+    const px = Math.round(W / 2);
+    const py = header.y2 + Math.round(WIDGET_4X2_BELOW_DP * this.dp);
+    if (py > H * 0.92) { this.d.log('[home] clock widget: the preview is off the screen'); await this.home(); return false; }
+    const [tx, ty] = block.centre;
+    // The gesture of 20/12/2026 on the A17: up out of the picker (it closes, the default page shows), then up to the
+    // top bar, then straight onto the free block (nothing hovered on the way), held, dropped.
+    const top = Math.round(H * 0.025);
+    await this.run(`input motionevent DOWN ${px} ${py}; sleep 1.2; input motionevent MOVE ${px + 5} ${py - 25}; input motionevent MOVE ${px} ${py - Math.round(94 * this.dp)}; sleep 1.5; input motionevent MOVE ${px} ${top}; sleep 1; input motionevent MOVE ${tx} ${ty + 10}; sleep 1.5; input motionevent MOVE ${tx} ${ty}; sleep 1; input motionevent UP ${tx} ${ty}`);
+    await this.d.sleep(2000);
+    await this.home();
+    const ok = await hasWidget();
+    this.d.log(ok ? '[home] clock widget added' : '[home] clock widget: not added');
+    return ok;
+  }
+
+  /** The shade opened, « Effacer » (com.android.systemui:id/clear_all) pressed, the shade closed. */
+  async clearNotifications(): Promise<boolean> {
+    await this.run('cmd statusbar expand-notifications');
+    await this.d.sleep(1500);
+    let nodes = await this.dump();
+    let btn = nodes?.find((n) => n.id === 'com.android.systemui:id/clear_all');
+    if (!btn && nodes) {
+      await this.run(`input swipe ${Math.round(this.W / 2)} ${Math.round(this.H * 0.8)} ${Math.round(this.W / 2)} ${Math.round(this.H * 0.3)} 300`);
+      await this.d.sleep(1000);
+      nodes = await this.dump();
+      btn = nodes?.find((n) => n.id === 'com.android.systemui:id/clear_all');
+    }
+    if (btn) await this.tap(btn);
+    await this.d.sleep(1000);
+    await this.run('cmd statusbar collapse');
+    if (!btn) this.d.log('[home] notifications: no « Effacer » button (nothing to clear)');
+    return !!btn;
+  }
+}
