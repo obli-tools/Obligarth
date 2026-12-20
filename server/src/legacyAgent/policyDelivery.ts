@@ -64,6 +64,13 @@ async function readSecret(trx: Knex.Transaction, tenantId: number, ref: unknown)
   }
 }
 
+/** A secret of a policy of the tenant opened (the provisioning QR code writes the Wi-Fi of a policy, owner request of
+ *  20/12/2026): its value, or null (missing or the vault failed). Never logged. */
+export async function openPolicySecret(trx: Knex.Transaction, tenantId: number, ref: unknown): Promise<string | null> {
+  const r = await readSecret(trx, tenantId, ref);
+  return 'value' in r ? r.value : null;
+}
+
 const pbkdf2Async = promisify(pbkdf2);
 
 type PinRecord = { alg: 'pbkdf2-sha256'; iterations: number; salt: string; hash: string };

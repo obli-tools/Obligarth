@@ -2,9 +2,9 @@ import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import toast from 'react-hot-toast';
-import { Eye, EyeOff, Maximize2, PackageOpen, X } from 'lucide-react';
+import { Check, Eye, EyeOff, Maximize2, PackageOpen, Wifi, X } from 'lucide-react';
 import {
-  LEGACY_AGENT_TOKEN_BOUNDS, SITE_PROVISIONING_DEFAULTS, SITE_PROVISIONING_WIFI_LIMITS as W, type SiteDetail, type SiteProvisioningQr,
+  LEGACY_AGENT_TOKEN_BOUNDS, SITE_PROVISIONING_DEFAULTS, SITE_PROVISIONING_WIFI_LIMITS as W, type SiteDetail, type SiteProvisioningPolicyWifi, type SiteProvisioningQr,
   type SiteProvisioningWifi, type SiteProvisioningWifiSecurity,
 } from '@obligarth/shared';
 import { sitesApi } from '@/api/sites.api';
@@ -35,6 +35,20 @@ export function SiteProvisioningDialog({ site, onClose }: { site: SiteDetail; on
     ssid: '', security: 'WPA' as SiteProvisioningWifiSecurity, password: '', hidden: false,
   }));
   const [showPassword, setShowPassword] = useState(false);
+  // The Wi-Fi of a policy (owner request of 20/12/2026): its passphrase written in the QR code by the server, no one
+  // types it; the first network offered when there is one, the typed network otherwise.
+  const [choices, setChoices] = useState<SiteProvisioningPolicyWifi[] | null>(null);
+  const [wifiMode, setWifiMode] = useState<'policy' | 'typed'>('typed');
+  const [choice, setChoice] = useState<SiteProvisioningPolicyWifi | null>(null);
+  useEffect(() => {
+    let live = true;
+    sitesApi.provisioningWifi(site.id).then((list) => {
+      if (!live) return;
+      setChoices(list);
+      if (list.length > 0) { setWifiMode('policy'); setChoice(list[0]); }
+    }).catch(() => { if (live) setChoices([]); });
+    return () => { live = false; };
+  }, [site.id]);
   const [qr, setQr] = useState<SiteProvisioningQr | null>(null);
   const [busy, setBusy] = useState(false);
   const [full, setFull] = useState(false);
@@ -49,13 +63,14 @@ export function SiteProvisioningDialog({ site, onClose }: { site: SiteDetail; on
   const days = Number(form.days);
   const maxUses = Number(form.maxUses);
   // No SSID: no Wi-Fi in the QR code (the technician joins a network on the phone before scanning).
-  const withWifi = form.ssid.length > 0;
+  const fromPolicy = wifiMode === 'policy' && choice !== null;
+  const withWifi = wifiMode === 'typed' && form.ssid.length > 0;
   const needsPassword = form.security !== 'NONE';
   const wifiValid = !withWifi || (utf8Bytes(form.ssid) <= W.ssidBytes
     && (!needsPassword || (form.password.length >= (form.security === 'WPA' ? W.passwordMin : 1) && form.password.length <= W.passwordMax)));
   const valid = form.label.trim().length > 0 && form.label.trim().length <= 100
     && Number.isInteger(days) && days >= 1 && days <= LEGACY_AGENT_TOKEN_BOUNDS.daysMax
-    && Number.isInteger(maxUses) && maxUses >= 1 && maxUses <= LEGACY_AGENT_TOKEN_BOUNDS.maxUsesMax && wifiValid;
+    && Number.isInteger(maxUses) && maxUses >= 1 && maxUses <= LEGACY_AGENT_TOKEN_BOUNDS.maxUsesMax && (wifiMode === 'policy' ? fromPolicy : wifiValid);
 
   const create = async () => {
     setBusy(true);
@@ -63,7 +78,10 @@ export function SiteProvisioningDialog({ site, onClose }: { site: SiteDetail; on
       const wifi: SiteProvisioningWifi | undefined = withWifi
         ? { ssid: form.ssid, security: form.security, ...(needsPassword ? { password: form.password } : {}), ...(form.hidden ? { hidden: true } : {}) }
         : undefined;
-      const out = await sitesApi.provisioningQr(site.id, { label: form.label.trim(), days, maxUses, ...(wifi ? { wifi } : {}) });
+      const out = await sitesApi.provisioningQr(site.id, {
+        label: form.label.trim(), days, maxUses,
+        ...(fromPolicy ? { policyWifi: { policyId: choice.policyId, ssid: choice.ssid } } : wifi ? { wifi } : {}),
+      });
       // The password leaves the page as soon as the QR code holds it.
       setForm((f) => ({ ...f, password: '' }));
       setShowPassword(false);
@@ -96,10 +114,41 @@ export function SiteProvisioningDialog({ site, onClose }: { site: SiteDetail; on
           <div className="space-y-3 rounded-lg bg-bg-tertiary/40 p-3">
             <div>
               <p className="text-xs font-medium text-text-secondary">{t('sites.provisioning.wifiTitle') || 'Wi-Fi of the phone (optional)'}</p>
-              <p className="mt-0.5 text-xs text-text-muted">{t('sites.provisioning.wifiHint') || 'The phone joins this network to download the agent. Written in the QR code only: Obligarth keeps nothing of it. Leave the name empty to choose the network on the phone.'}</p>
+              {wifiMode === 'typed' && <p className="mt-0.5 text-xs text-text-muted">{t('sites.provisioning.wifiHint') || 'The phone joins this network to download the agent. Written in the QR code only: Obligarth keeps nothing of it. Leave the name empty to choose the network on the phone.'}</p>}
             </div>
+            {choices !== null && choices.length > 0 && (
+              <SegmentedTabs<'policy' | 'typed'> size="sm" ariaLabel={t('sites.provisioning.wifiTitle') || 'Wi-Fi of the phone (optional)'}
+                value={wifiMode} onChange={setWifiMode}
+                tabs={[
+                  { id: 'policy', label: t('sites.provisioning.wifiPolicy') || 'Wi-Fi of a policy' },
+                  { id: 'typed', label: t('sites.provisioning.wifiTyped') || 'Another network' },
+                ]} />
+            )}
+            {wifiMode === 'policy' && choices !== null && choices.length > 0 && (
+              <div>
+                <p className="text-xs text-text-muted">{t('sites.provisioning.wifiPolicyHint') || 'The server writes the network and its password, kept in the policy, in the QR code: no one types them. Managing the policies is required.'}</p>
+                <div className="mt-2 space-y-1">
+                  {choices.map((c) => {
+                    const on = choice !== null && choice.policyId === c.policyId && choice.ssid === c.ssid;
+                    return (
+                      <button key={`${c.policyId}|${c.ssid}`} type="button" onClick={() => setChoice(c)} aria-pressed={on}
+                        className={`flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm transition-colors ${on ? 'bg-accent/10 text-text-primary' : 'text-text-secondary hover:bg-bg-tertiary'}`}>
+                        <Wifi className="h-4 w-4 shrink-0 text-text-muted" />
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate font-medium">{c.ssid}</span>
+                          <span className="block truncate text-xs text-text-muted">{c.policyName}</span>
+                        </span>
+                        {on && <Check className="h-4 w-4 shrink-0 text-accent" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+            {wifiMode === 'typed' && (
             <label className={labelCls}>{t('sites.provisioning.ssid') || 'Network name (SSID)'}
               <input className={fieldCls} autoComplete="off" spellCheck={false} maxLength={W.ssidBytes} value={form.ssid} onChange={(e) => setForm({ ...form, ssid: e.target.value })} /></label>
+            )}
             {withWifi && (
               <>
                 <div>

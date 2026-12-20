@@ -4733,7 +4733,8 @@
     "invalidQuery": "Filtre invalide.",
     "provisioningAgentUnavailable": "Aucune version de l’agent n’est téléchargeable par un téléphone neuf : déposez d’abord une version d’Agent Obligarth.",
     "provisioningAgentTooOld": "La version de l’agent proposée aux téléphones neufs ({{versionName}}) ne s’installe pas par QR code : il faut la version 1.5.7 ou une version plus récente.",
-    "provisioningNoPublicUrl": "L’adresse publique de l’instance doit être une adresse https pour qu’un téléphone télécharge l’agent."
+    "provisioningNoPublicUrl": "L’adresse publique de l’instance doit être une adresse https pour qu’un téléphone télécharge l’agent.",
+    "provisioningPolicyWifiUnavailable": "Le Wi-Fi de cette politique ne peut pas être écrit dans le QR code : vérifiez que la politique est publiée et que sa clé (8 à 63 caractères) est enregistrée."
   },
   "deviceEnrollment": {
     "title": "Inscription des appareils",
@@ -8524,6 +8525,9 @@
       "intro": "Pour un téléphone sorti du carton ou remis à zéro : il scanne ce QR code depuis son écran de bienvenue, installe Agent Obligarth, devient un appareil de l’entreprise et s’inscrit seul dans le site. La fiche imprimée du site continue de fonctionner.",
       "wifiTitle": "Wi-Fi du téléphone (facultatif)",
       "wifiHint": "Le téléphone rejoint ce réseau pour télécharger l’agent. Il est écrit dans le QR code seulement : Obligarth n’en conserve rien. Laissez le nom vide pour choisir le réseau sur le téléphone.",
+      "wifiPolicy": "Wi-Fi d’une politique",
+      "wifiTyped": "Autre réseau",
+      "wifiPolicyHint": "Le serveur écrit dans le QR code le réseau et sa clé, enregistrés dans la politique : personne ne les saisit. Il faut le droit de gérer les politiques.",
       "ssid": "Nom du réseau (SSID)",
       "security": "Sécurité",
       "securityWpa": "WPA / WPA2 (clé)",

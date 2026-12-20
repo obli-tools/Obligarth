@@ -768,7 +768,8 @@
     "capabilityMissing": "あなたのチームには、この操作に必要な権限がありません。",
     "provisioningAgentUnavailable": "No version of the agent can be downloaded by a new phone: upload a version of Obligarth Agent first.",
     "provisioningAgentTooOld": "The version of the agent offered to new phones ({{versionName}}) cannot be installed by QR code: version 1.5.7 or later is needed.",
-    "provisioningNoPublicUrl": "The public address of the instance must be an https address for a phone to download the agent."
+    "provisioningNoPublicUrl": "The public address of the instance must be an https address for a phone to download the agent.",
+    "provisioningPolicyWifiUnavailable": "The Wi-Fi of this policy cannot be written in the QR code: check that the policy is published and that its password (8 to 63 characters) is stored."
   },
   "sites": {
     "title": "Sites",
@@ -984,6 +985,9 @@
       "intro": "For a phone out of its box or reset to factory settings: it scans this QR code from its welcome screen, installs Obligarth Agent, becomes a company-owned device and enrolls into the site on its own. The printed sheet of the site keeps working.",
       "wifiTitle": "Wi-Fi of the phone (optional)",
       "wifiHint": "The phone joins this network to download the agent. Written in the QR code only: Obligarth keeps nothing of it. Leave the name empty to choose the network on the phone.",
+      "wifiPolicy": "Wi-Fi of a policy",
+      "wifiTyped": "Another network",
+      "wifiPolicyHint": "The server writes the network and its password, kept in the policy, in the QR code: no one types them. Managing the policies is required.",
       "ssid": "Network name (SSID)",
       "security": "Security",
       "securityWpa": "WPA / WPA2",

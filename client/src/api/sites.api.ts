@@ -1,5 +1,5 @@
 import apiClient from './client';
-import type { SiteDetail, SiteEnrollmentSheet, SiteImportResult, SiteProvisioningQr, SiteProvisioningQrBody, SitesFromDevicesResult, SiteView, SiteWriteBody, SiteWritePending } from '@obligarth/shared';
+import type { SiteDetail, SiteEnrollmentSheet, SiteImportResult, SiteProvisioningPolicyWifi, SiteProvisioningQr, SiteProvisioningQrBody, SitesFromDevicesResult, SiteView, SiteWriteBody, SiteWritePending } from '@obligarth/shared';
 
 // =============================================================================
 // Console API of the sites (lot P1-SITE §2.3): /api/sites (list, record, writes, import, the sites from the custom
@@ -61,6 +61,10 @@ export const sitesApi = {
   },
   /** The provisioning QR code of a new phone (Android's setup wizard, agent 1.5.7): a token of the site, the Wi-Fi typed
    *  written in the QR code only. Shown once. */
+  /** The Wi-Fi networks of the published agent policies the provisioning QR code may carry (never a secret). */
+  async provisioningWifi(id: string): Promise<SiteProvisioningPolicyWifi[]> {
+    return data(await apiClient.get<ApiResponse<SiteProvisioningPolicyWifi[]>>(`/sites/${encodeURIComponent(id)}/provisioning-wifi`));
+  },
   async provisioningQr(id: string, body: SiteProvisioningQrBody): Promise<SiteProvisioningQr> {
     return data(await apiClient.post<ApiResponse<SiteProvisioningQr>>(`/sites/${encodeURIComponent(id)}/provisioning-qr`, body));
   },

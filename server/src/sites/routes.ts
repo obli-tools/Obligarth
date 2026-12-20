@@ -24,6 +24,7 @@ import { db } from '../db';
 import { agentApkUrl, enrollmentQrPng, issueEnrollmentToken, tokenLimiter, tokenView } from '../legacyAgent/tokens';
 import { ProvisioningWifiBody, provisioningApkUrl, provisioningQrJson, provisioningQrPng, provisioningWifi } from '../legacyAgent/provisioningQr';
 import { checkedApk, servedRelease, signerAdmitted } from '../bench/apk.service';
+import { listPolicyWifi, policyWifiForQr } from '../legacyAgent/provisioningPolicyWifi';
 import { config } from '../config';
 
 // =============================================================================
@@ -46,7 +47,9 @@ import { config } from '../config';
 //   POST   /sites/:id/enrollment-sheet  mdm.enrollment.manage: { label?, days?, maxUses? } the printable sheet of the site
 //                                       (lot P1-QR §3.2): a token of the site in its group (30 days, 5 phones by
 //                                       default), its QR code, the sheets of the site still active revoked; shown once
-//   POST   /sites/:id/provisioning-qr   mdm.enrollment.manage: { label?, days?, maxUses?, wifi? } the QR code of Android's
+//   GET    /sites/:id/provisioning-wifi mdm.enrollment.manage: the WPA2-PSK networks of the published agent policies (SSID,
+//                                       policy; never a secret) the QR code may carry
+//   POST   /sites/:id/provisioning-qr   mdm.enrollment.manage: { label?, days?, maxUses?, wifi? | policyWifi? (+ mdm.policies.manage) } the QR code of Android's
 //                                       setup wizard for a new phone (agent 1.5.7): a token of the site (1 day, 5 phones
 //                                       by default; the sheet of the site keeps working), the public APK of the agent
 //                                       (the version served, 10507 at least: 409 otherwise) and the Wi-Fi typed, which
@@ -103,7 +106,12 @@ const SheetBody = z.object({
   days: z.number().int().min(1).max(LEGACY_AGENT_TOKEN_BOUNDS.daysMax).optional(),
   maxUses: z.number().int().min(1).max(LEGACY_AGENT_TOKEN_BOUNDS.maxUsesMax).optional(),
 }).strict();
-const ProvisioningBody = SheetBody.extend({ wifi: ProvisioningWifiBody.optional() }).strict();
+const PolicyWifiBody = z.object({
+  policyId: z.number({ message: 'policyWifi.policyId: a number' }).int().positive(),
+  ssid: z.string({ message: 'policyWifi.ssid: a text' }).min(1).max(64),
+}).strict();
+const ProvisioningBody = SheetBody.extend({ wifi: ProvisioningWifiBody.optional(), policyWifi: PolicyWifiBody.optional() }).strict()
+  .refine((b) => !(b.wifi && b.policyWifi), 'wifi and policyWifi: one of them only');
 const isDryRun = (v: unknown): boolean => !(v === 'false' || v === '0' || v === false);
 /** The digest of the dry run a console apply sends back (?digest=), or none. */
 function digestOfQuery(v: unknown): string | undefined {
@@ -294,6 +302,13 @@ export function createSitesRouter(): Router {
   // token is an ordinary one of the site (the printed sheet keeps working). Nothing is issued when no version of the
   // agent can be downloaded by the setup wizard. The Wi-Fi leaves the request as soon as it is read: it reaches the
   // QR code only (the audit entry says whether one was given).
+  router.get('/:id/provisioning-wifi', requireTenantCapability('mdm.enrollment.manage'), wrap(async (req, res) => {
+    const tenantId = req.tenantId!;
+    const site = await siteRow(db, tenantId, String(req.params.id));
+    await requireGroupWrite(whoOf(req), site.groupId);
+    res.json({ success: true, data: await listPolicyWifi(tenantId) });
+  }));
+
   router.post('/:id/provisioning-qr', requireTenantCapability('mdm.enrollment.manage'), tokenLimiter, wrap(async (req, res) => {
     const tenantId = req.tenantId!;
     res.setHeader('Cache-Control', 'no-store');
@@ -301,8 +316,11 @@ export function createSitesRouter(): Router {
     const site = await siteRow(db, tenantId, String(req.params.id));
     const b = body(ProvisioningBody, req);
     if (req.body && typeof req.body === 'object') delete (req.body as Record<string, unknown>).wifi;
-    const wifi = b.wifi ? provisioningWifi(b.wifi) : null;
     await requireGroupWrite(whoOf(req), site.groupId);
+    // The Wi-Fi of a policy: its passphrase opened in the vault, the right to manage the policies first (the QR code
+    // shows it to whoever decodes the image).
+    if (b.policyWifi) await requirePolicyManage(req, tenantId);
+    const wifi = b.wifi ? provisioningWifi(b.wifi) : b.policyWifi ? await policyWifiForQr(tenantId, b.policyWifi.policyId, b.policyWifi.ssid) : null;
     // The APK the phone downloads: the version served to new installs (pinned, else the latest of an admitted signer),
     // by its own public link (?v=<versionCode>: the same file as long as the version is not withdrawn).
     const release = await servedRelease();
@@ -319,7 +337,10 @@ export function createSitesRouter(): Router {
     const { token } = await issueEnrollmentToken(req, tenantId, {
       label: b.label ?? `Provisioning ${site.code}`.slice(0, 100), groupId: null, siteId: site.id, siteSheet: false,
       days: b.days ?? SITE_PROVISIONING_DEFAULTS.days, maxUses: b.maxUses ?? SITE_PROVISIONING_DEFAULTS.maxUses,
-      auditDetails: { provisioning: true, agentVersionCode: release.versionCode, wifi: wifi !== null },
+      auditDetails: {
+        provisioning: true, agentVersionCode: release.versionCode, wifi: wifi !== null,
+        ...(b.policyWifi ? { wifiSource: 'policy', wifiPolicyId: b.policyWifi.policyId } : b.wifi ? { wifiSource: 'typed' } : {}),
+      },
     }, async (trx) => { current = await usableSiteInTx(trx, tenantId, site.id); });
     const qrPng = await provisioningQrPng(provisioningQrJson({ apkUrl, signerSha256: release.signerSha256, config: token.config, wifi }));
     const out: SiteProvisioningQr = {

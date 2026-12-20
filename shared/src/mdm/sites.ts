@@ -281,7 +281,19 @@ export interface SiteProvisioningQrBody {
   label?: string;
   days?: number;
   maxUses?: number;
+  /** A network typed by the technician; or (never both) policyWifi. */
   wifi?: SiteProvisioningWifi;
+  /** A network WPA2-PSK of a published agent policy of the tenant: the server opens its passphrase in the vault and
+   *  writes it in the QR code (no one types it). Needs mdm.policies.manage. */
+  policyWifi?: { policyId: number; ssid: string };
+}
+
+/** GET /api/sites/:id/provisioning-wifi: the networks of the policies the QR code may carry (never a secret). */
+export interface SiteProvisioningPolicyWifi {
+  policyId: number;
+  policyName: string;
+  ssid: string;
+  hidden: boolean;
 }
 
 /** POST /api/sites/:id/provisioning-qr: the QR code a factory-reset phone scans from its welcome screen (six taps).
