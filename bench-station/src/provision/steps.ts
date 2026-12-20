@@ -1,6 +1,6 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import {
   BENCH_ERROR_CODES, BENCH_OWNER_MIN_VERSION_CODE, BENCH_STEP_IDS, benchAppInstallCode, benchRolePlan,
   type BenchAppResultCode, type BenchAppsCounter, type BenchAppsPlanAnswer, type BenchPermissionGrantView, type BenchRequiredAppView, type BenchStepId,
@@ -16,7 +16,7 @@ import { type AdbDevice } from '../adb/parse';
 import { AdbListError, DeviceGoneError, type AdbResult, type AdbRunner } from '../adb/runner';
 import { BenchApiError, type AppsPlanRequest, type BenchApi, type BenchTarget, type PlanAnswer, type ProvisioningState, type StepEntry } from '../benchApi';
 import { redact } from '../redact';
-import { ensureAppApk, ensureServedApk, signerOfApk, type ServedAgent } from './apk';
+import { ensureAppApk, ensureServedApk, signerOfApk, splitFilesOf, type ServedAgent } from './apk';
 
 /**
  * Obligarth bench station — the provisioning sequence of ONE device (lot BANC §6), driven by an AdbRunner and a
@@ -694,13 +694,14 @@ export class ProvisionRun {
   // ── agent_check ────────────────────────────────────────────────────────
 
   private async installedVersion(): Promise<number | null> {
+    const pkg = PKG;
     if ((this.identity?.sdkInt ?? 0) >= 28) {
-      const v = parsePmVersion((await this.sh(['pm', 'list', 'packages', '--show-versioncode', PKG])).stdout);
+      const v = parsePmVersion((await this.sh(['pm', 'list', 'packages', '--show-versioncode', pkg])).stdout, pkg);
       if (v !== null) return v;
-      const listed = await this.sh(['pm', 'list', 'packages', PKG]);
-      if (!new RegExp(`^package:${PKG.replace(/\./g, '\\.')}\\s*$`, 'm').test(listed.stdout)) return null;
+      const listed = await this.sh(['pm', 'list', 'packages', pkg]);
+      if (!new RegExp(`^package:${pkg.replace(/\./g, '\\.')}\\s*$`, 'm').test(listed.stdout)) return null;
     }
-    return parseDumpsysVersion((await this.sh(['dumpsys', 'package', PKG])).stdout);
+    return parseDumpsysVersion((await this.sh(['dumpsys', 'package', pkg])).stdout);
   }
 
   /** The signer of the package INSTALLED on the device: `pm path`, `adb pull` of base.apk, read here (§6.3). */
@@ -943,6 +944,22 @@ export class ProvisionRun {
 
   // ── install ────────────────────────────────────────────────────────────
 
+  /**
+   * 1.0.18 (owner request of 20/12/2026): Play Protect asks the technician to confirm an APK pushed by ADB (« Analyser
+   * l'application ? », « Installer quand même ») on a phone whose setup is done. Its « Vérifier les applis via USB »
+   * (global verifier_verify_adb_installs) is turned off and the sending of unknown apps for analysis declined (global
+   * package_verifier_user_consent -1) before the first install of the run, never put back: ADB is the bench's only
+   * installer, a device owner's later installs go through its own sessions. A refusal of the shell changes nothing
+   * (the hold play_protect stays the fallback).
+   */
+  private verifierQuieted = false;
+  private async quietVerifier(): Promise<void> {
+    if (this.verifierQuieted) return;
+    this.verifierQuieted = true;
+    await this.sh(['settings', 'put', 'global', 'verifier_verify_adb_installs', '0']);
+    await this.sh(['settings', 'put', 'global', 'package_verifier_user_consent', '-1']);
+  }
+
   private async install(): Promise<void> {
     const served = this.served!;
     const current = await this.installedVersion();
@@ -958,6 +975,7 @@ export class ProvisionRun {
       this.mark('install', 'failed', 'apk_mismatch');
       throw new Fail('apk_mismatch', { reason: apk.reason });
     }
+    await this.quietVerifier();
     const r = await this.d.runner.install(this.serial, apk.file, ['-r']);
     this.note(['install', '-r', '<agent.apk>'], r);
     const v = r.timedOut ? { ok: false as const, code: 'play_protect' as const, reason: 'timeout' } : parseInstall(`${r.stdout}\n${r.stderr}`);
@@ -1505,6 +1523,7 @@ export class ProvisionRun {
       else view.failed.push({ name, code });
       this.d.onChange?.();
     }
+    await this.pinShortcuts(apps);
     view.current = null;
     view.state = 'done';
     const failed = view.failed.length;
@@ -1513,6 +1532,33 @@ export class ProvisionRun {
     const counts = { installed: view.installed, total: view.total, failed, ...(view.removed || left ? { removed: view.removed, remove_failed: left } : {}) };
     const code = failed ? 'apps_partial' : left ? 'apps_remove_partial' : view.total ? 'apps_installed' : 'apps_removed';
     this.mark('apps', failed || left ? 'warn' : 'ok', code, { counts });
+  }
+
+  private pinned = new Set<string>();
+  /** 1.0.17, the Home screen shortcut: an installed required app that declares the activity `<package>.action.PIN_SHORTCUT`
+   *  is started through it once the apps are in place (the app asks its launcher to pin it). Best effort: nothing
+   *  journaled, never a reservation; once per package and per card. */
+  private async pinShortcuts(apps: BenchRequiredAppView[]): Promise<void> {
+    for (const app of apps) {
+      const pkg = app.packageName;
+      if (this.pinned.has(pkg) || this.appResults.get(app.packageId.toLowerCase()) !== 'app_installed' || !PACKAGE_RE.test(pkg)) continue;
+      const action = `${pkg}.action.PIN_SHORTCUT`;
+      try {
+        const r = await this.sh(['cmd', 'package', 'resolve-activity', '--brief', '-a', action, pkg]);
+        const lines = r.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+        const component = lines[lines.length - 1] ?? '';
+        if (r.code !== 0 || r.timedOut || parseResolvedActivity(r.stdout) !== pkg || !/^[A-Za-z0-9_.]+\/[A-Za-z0-9_.$]+$/.test(component)) continue;
+        this.pinned.add(pkg);
+        await this.sh(['input', 'keyevent', 'KEYCODE_WAKEUP']);
+        await this.sh(['wm', 'dismiss-keyguard']);
+        await this.sh(['input', 'keyevent', 'KEYCODE_HOME']);
+        const s = await this.sh(['am', 'start', '-n', component, '-a', action]);
+        this.note(['shell', 'am', 'start', '-n', component, '-a', action], s);
+      } catch (err) {
+        if (err instanceof DeviceGoneError) throw err;
+        this.raw.push(redact(`[apps] ${pkg}: shortcut not asked (${err instanceof Error ? err.message.slice(0, 80) : 'error'})`));
+      }
+    }
   }
 
   /** `pm list packages --user 0 <package>` (the argument is a filter): is exactly this package installed FOR USER 0?
@@ -1648,20 +1694,68 @@ ${r.stderr}`.trim();
 
   /** One app: its file (cache, SHA-256, signer), `adb install -r` (never -t nor -d), the code of its answer. */
   private async installApp(provisioningId: string, app: BenchRequiredAppView): Promise<BenchAppResultCode> {
+    // 1.0.18 (20/12/2026): an agent become owner installs the apps of its policy itself, at the same time as the bench;
+    // the server then no longer serves a file it sees installed (404), or the bench cannot install a format the agent
+    // can. The app already on the device at the version asked or newer counts as installed, before and after a failure.
+    if (await this.presentOnDevice(app)) return 'app_installed';
+    const code = await this.installAppFile(provisioningId, app);
+    if (code !== 'app_installed' && await this.presentOnDevice(app)) {
+      this.raw.push(redact(`[apps] ${app.packageName}: ${code}, but the device now holds it (installed by the agent)`));
+      return 'app_installed';
+    }
+    return code;
+  }
+
+  private async presentOnDevice(app: BenchRequiredAppView): Promise<boolean> {
+    // Android 9+: `pm list packages --show-versioncode` (no line: absent); before, `dumpsys package`.
+    const pkg = app.packageName;
+    const v = (this.identity?.sdkInt ?? 0) >= 28
+      ? parsePmVersion((await this.sh(['pm', 'list', 'packages', '--show-versioncode', pkg])).stdout, pkg)
+      : parseDumpsysVersion((await this.sh(['dumpsys', 'package', pkg])).stdout);
+    return v !== null && v >= app.versionCode;
+  }
+
+  private async installAppFile(provisioningId: string, app: BenchRequiredAppView): Promise<BenchAppResultCode> {
     const check = await ensureAppApk(this.d.apkCacheDir, app, (dest) => this.downloadPackage(app.sha256, provisioningId, dest));
     if (!check.ok) {
       this.raw.push(redact(`[apps] ${app.packageName} ${app.versionCode}: ${check.code} (${check.reason})`));
       return check.code;
     }
+    await this.quietVerifier();
     if (check.signer === 'unread') {
       this.raw.push(redact(`[apps] ${app.packageName}: its signer could not be read on this PC; the SHA-256 of the file served by Obligarth is relied on`));
     } else if (check.signer === 'unknown') {
       this.raw.push(redact(`[apps] ${app.packageName}: no signer known to the store; the SHA-256 of the file served by Obligarth is relied on`));
     }
-    const r = await this.d.runner.install(this.serial, check.file, ['-r']);
-    this.note(['install', '-r', `<${app.packageName}.apk>`], r);
+    // 1.0.17: an archive of split APKs (base + config splits) goes through `adb install-multiple`, the ABI split
+    // chosen from what the device runs.
+    const splits = await splitFilesOf(check.file, await this.deviceAbis(), app.signerSha256);
+    if (splits.kind === 'refused') {
+      this.raw.push(redact(`[apps] ${app.packageName} ${app.versionCode}: ${splits.code} (${splits.reason})`));
+      return splits.code;
+    }
+    let r: AdbResult;
+    if (splits.kind === 'splits') {
+      this.raw.push(redact(`[apps] ${app.packageName}: split archive, ${splits.files.length} part(s), signer ${splits.signer}`));
+      r = await this.d.runner.installMultiple(this.serial, splits.files, ['-r']);
+      this.note(['install-multiple', '-r', `<${app.packageName}: ${splits.files.length} parts>`], r);
+      rmSync(dirname(splits.files[0]), { recursive: true, force: true });
+    } else {
+      r = await this.d.runner.install(this.serial, check.file, ['-r']);
+      this.note(['install', '-r', `<${app.packageName}.apk>`], r);
+    }
     if (r.timedOut) return 'app_install_failed';
     return benchAppInstallCode(`${r.stdout}\n${r.stderr}`);
+  }
+
+  private abis: string[] | null = null;
+  /** The ABIs the device runs, preferred first (`ro.product.cpu.abilist`); read once per card. */
+  private async deviceAbis(): Promise<string[]> {
+    if (this.abis) return this.abis;
+    const r = await this.sh(['getprop', 'ro.product.cpu.abilist']);
+    const list = r.stdout.trim().split(',').map((a) => a.trim()).filter((a) => /^[a-z0-9_-]{2,20}$/.test(a));
+    if (list.length > 0) this.abis = list;
+    return list;
   }
 
   /** The download of an app, tried again on 429 (the per-station limits of the server: 2 at once, 300 an hour). */

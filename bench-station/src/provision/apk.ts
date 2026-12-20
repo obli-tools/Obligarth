@@ -1,9 +1,11 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { createReadStream, existsSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { apkSignersOfFile, signedOnlyBy } from '../../../server/src/legacyAgent/apkSigner';
 import type { BenchAppResultCode } from '../../../shared/src/mdm/bench';
 import { BenchApiError } from '../benchApi';
+import { zipEntries, zipRead, type ZipEntry } from '../zip';
 import { v1SignersOfFile } from './apkV1';
 
 /**
@@ -206,4 +208,90 @@ async function checkAppApk(cacheDir: string, app: AppApkSpec, download: (dest: s
   if (signers.length === 0) return { ok: true, file, signer: 'unread' };
   if (!signers.includes(declared)) return { ok: false, code: 'app_signer_mismatch', reason: 'signer' };
   return { ok: true, file, signer: 'match' };
+}
+
+// ── split archives (1.0.17) ─────────────────────────────────────────────────
+// A store may hold, under one SHA-256, an archive of split APKs instead of one APK (an app pulled from a device or
+// exported by a split installer: `<package>.apk` or `base.apk`, then `config.<abi|density|locale>.apk`). `adb install`
+// refuses it (INSTALL_PARSE_FAILED_NOT_APK); `adb install-multiple` takes its parts.
+
+const SPLIT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.apk$/;
+const SPLIT_ABIS = ['arm64_v8a', 'armeabi_v7a', 'armeabi', 'x86_64', 'x86', 'mips', 'mips64', 'riscv64'];
+export const SPLIT_MAX_PARTS = 64;
+
+function abiOfSplit(name: string): string | null {
+  const m = /^(?:split_)?config\.([a-z0-9_]+)\.apk$/.exec(name);
+  return m && SPLIT_ABIS.includes(m[1]) ? m[1] : null;
+}
+const isConfigSplit = (name: string): boolean => /^(?:split_)?config\./.test(name);
+
+export type SplitPlan =
+  | { kind: 'apk' }
+  | { kind: 'splits'; base: string; parts: string[] }
+  | { kind: 'refused'; reason: 'base' | 'abi' | 'parts' };
+
+/** What to install from the entry names of a file. A file with a manifest at its root is an APK. In an archive: the
+ *  one part that is not a `config.` split is the base; of the ABI splits only the first the device prefers (its
+ *  `ro.product.cpu.abilist`, in order) is kept, and none matching refuses the app; every other split (density, locale,
+ *  feature) is kept — Android picks among them. */
+export function planSplits(names: string[], deviceAbis: string[]): SplitPlan {
+  if (names.includes('AndroidManifest.xml')) return { kind: 'apk' };
+  const apks = names.filter((n) => SPLIT_NAME.test(n));
+  if (apks.length === 0) return { kind: 'apk' };
+  if (apks.length > SPLIT_MAX_PARTS) return { kind: 'refused', reason: 'parts' };
+  const bases = apks.filter((n) => !isConfigSplit(n));
+  const base = bases.includes('base.apk') ? 'base.apk' : bases.length === 1 ? bases[0] : null;
+  if (base === null) return { kind: 'refused', reason: 'base' };
+  const abiSplits = apks.filter((n) => abiOfSplit(n) !== null);
+  let abi: string | null = null;
+  if (abiSplits.length > 0) {
+    const wanted = deviceAbis.map((a) => a.trim().replace(/-/g, '_')).filter(Boolean);
+    abi = wanted.map((a) => abiSplits.find((n) => abiOfSplit(n) === a)).find((n): n is string => !!n) ?? null;
+    if (abi === null) return { kind: 'refused', reason: 'abi' };
+  }
+  const parts = [base, ...apks.filter((n) => n !== base && (abiOfSplit(n) === null || n === abi))];
+  return { kind: 'splits', base, parts };
+}
+
+export type SplitFiles =
+  | { kind: 'apk' }
+  | { kind: 'splits'; files: string[]; signer: 'match' | 'unread' | 'unknown' }
+  | { kind: 'refused'; code: BenchAppResultCode; reason: string };
+
+/** The parts of a split archive, written next to it (`<sha256>.parts/`, rewritten each time), and the signer of its base
+ *  checked against the store's (the device itself refuses parts signed otherwise). `apk` for a plain APK. */
+export async function splitFilesOf(file: string, deviceAbis: string[], declaredSigner: string | null): Promise<SplitFiles> {
+  let buf: Buffer;
+  let entries: ZipEntry[];
+  try {
+    if (statSync(file).size > APP_MAX_BYTES) return { kind: 'apk' };
+    buf = await readFile(file);
+    entries = zipEntries(buf);
+  } catch { return { kind: 'apk' }; } // not a ZIP this code reads: adb answers for it
+  const plan = planSplits(entries.map((e) => e.name), deviceAbis);
+  if (plan.kind === 'apk') return plan;
+  if (plan.kind === 'refused') return { kind: 'refused', code: 'app_invalid_apk', reason: `splits_${plan.reason}` };
+  const dir = `${file.replace(/\.apk$/, '')}.parts`;
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  const files: string[] = [];
+  try {
+    for (const name of plan.parts) {
+      const out = join(dir, name);
+      writeFileSync(out, zipRead(buf, entries.find((e) => e.name === name)!, APP_MAX_BYTES));
+      files.push(out);
+    }
+  } catch (err) {
+    rmSync(dir, { recursive: true, force: true });
+    return { kind: 'refused', code: 'app_invalid_apk', reason: err instanceof Error ? err.message.slice(0, 60) : 'splits' };
+  }
+  const declared = declaredSigner ? declaredSigner.replace(/:/g, '').toLowerCase() : null;
+  if (declared === null) return { kind: 'splits', files, signer: 'unknown' };
+  const signers = await apkSignerSet(files[0]);
+  if (signers.length === 0) return { kind: 'splits', files, signer: 'unread' };
+  if (!signers.includes(declared)) {
+    rmSync(dir, { recursive: true, force: true });
+    return { kind: 'refused', code: 'app_signer_mismatch', reason: 'signer' };
+  }
+  return { kind: 'splits', files, signer: 'match' };
 }

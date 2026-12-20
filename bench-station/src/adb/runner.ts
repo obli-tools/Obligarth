@@ -42,6 +42,8 @@ export interface AdbRunner {
   devices(): Promise<AdbDevice[]>;
   shell(serial: string, argv: string[], opts?: ShellOptions): Promise<AdbResult>;
   install(serial: string, apkPath: string, flags: string[]): Promise<AdbResult>;
+  /** 1.0.17: the parts of a split archive, in one session (`adb install-multiple`). */
+  installMultiple(serial: string, apkPaths: string[], flags: string[]): Promise<AdbResult>;
   pull(serial: string, remote: string, local: string): Promise<AdbResult>;
   track(onChange: (list: AdbDevice[]) => void): () => void;
   startServer(): Promise<AdbResult>;
@@ -197,6 +199,13 @@ export class ProcessAdbRunner implements AdbRunner {
   async install(serial: string, apkPath: string, flags: string[]): Promise<AdbResult> {
     for (const f of flags) if (!['-r', '-g'].includes(f)) throw new Error(`install flag refused: ${f}`);
     const r = await this.run(['-s', serial, 'install', ...flags, apkPath], { timeoutMs: INSTALL_TIMEOUT_MS });
+    return this.checkGone(serial, r);
+  }
+
+  async installMultiple(serial: string, apkPaths: string[], flags: string[]): Promise<AdbResult> {
+    for (const f of flags) if (!['-r', '-g'].includes(f)) throw new Error(`install flag refused: ${f}`);
+    if (apkPaths.length === 0 || apkPaths.some((p) => p.startsWith('-'))) throw new Error('install-multiple: paths refused');
+    const r = await this.run(['-s', serial, 'install-multiple', ...flags, ...apkPaths], { timeoutMs: INSTALL_TIMEOUT_MS });
     return this.checkGone(serial, r);
   }
 
