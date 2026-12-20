@@ -132,6 +132,9 @@ export type AppRemoveCode = 'app_removed' | 'app_removed_for_user' | 'app_remove
   | 'app_remove_required';
 /** 1.0.20, owner request of 20/12/2026: the screen goes to sleep after 3 minutes (screenSettings). */
 const SCREEN_OFF_TIMEOUT_MS = 180_000;
+/** 1.0.26: the package list unchanged for SETTLE_SAME readings 10 s apart, SETTLE_MAX_POLLS readings at most (6 min). */
+const SETTLE_SAME = 6;
+const SETTLE_MAX_POLLS = 36;
 /** The packages removed in one pass, at most (a policy lists 64 at most). */
 const REMOVE_MAX = 64;
 /** The package names of one journal entry, at most (the bound of detail.packages of the route). */
@@ -1495,7 +1498,9 @@ export class ProvisionRun {
     const view: AppsView = { ...appsView('running'), total: apps.length + earlier, done: earlier, installed: earlier };
     this.apps = view;
     this.d.onChange?.();
-    // BEFORE any install (1.0.15): the packages to remove.
+    // BEFORE any install (1.0.15): the packages to remove (1.0.26: again before the Home screen, see arrangeHome).
+    this.removeListed = toRemove;
+    this.removeInstalls = apps;
     await this.removeApps(view, toRemove, apps);
     if (apps.length === 0 && earlier === 0 && view.removed === 0 && view.removeFailed.length === 0) {
       view.state = 'done';
@@ -1585,6 +1590,9 @@ export class ProvisionRun {
    *  before the list was asked are not in it, their icons are placed all the same (arrangeHome). */
   private appLabels: Array<{ packageName: string; label: string }> = [];
   private homeArranged = false;
+  /** 1.0.26: the packages to remove and the installs of the step apps, for the second removal before the Home screen. */
+  private removeListed: string[] | null = null;
+  private removeInstalls: BenchRequiredAppView[] = [];
   /** The packages the bench failed to install in this card (not waited for by waitRequiredApps). */
   private appsFailedPkgs = new Set<string>();
   private stayOnSet = false;
@@ -1622,6 +1630,10 @@ export class ProvisionRun {
     this.homeArranged = true;
     try {
       await this.waitRequiredApps();
+      // 1.0.26 (A17 of 20/12/2026): Samsung installs its own apps for minutes after the initial setup (greyed icons in
+      // the Apps screen, then their notifications), some of them to remove: the list settled first, removed again.
+      await this.waitSettled();
+      if (this.apps && this.removeListed) await this.removeApps(this.apps, this.removeListed, this.removeInstalls, true);
       const home = new HomeScreen({
         sh: (argv, timeoutMs) => this.d.runner.shell(this.serial, argv, { timeoutMs }),
         sleep: this.sleep,
@@ -1646,6 +1658,10 @@ export class ProvisionRun {
       this.raw.push(redact(`[home] first page asked: ${labels.join(', ')}`).slice(0, 400));
       const r = await home.arrange(labels);
       this.raw.push(`[home] first page: ${r.placed.join(', ') || 'nothing placed'}; clock widget ${r.widget ? 'yes' : 'no'}; notifications ${r.notifications ? 'cleared' : 'left'}`);
+      // The last notifications (the policy applied meanwhile): cleared once more just before the end.
+      await this.sleep(10_000);
+      const again = await home.clearOnly();
+      this.raw.push(`[home] notifications cleared again: ${again ? 'yes' : 'none left'}`);
     } catch (err) {
       if (err instanceof DeviceGoneError) throw err;
       this.raw.push(redact(`[home] not arranged (${err instanceof Error ? err.message.slice(0, 80) : 'error'})`));
@@ -1692,6 +1708,28 @@ export class ProvisionRun {
    * notifications as it goes): at most 5 minutes, polled every 5 s, then 15 s for the last notifications. The apps the
    * bench failed to install are not waited for. Written in the raw log.
    */
+  private async waitSettled(): Promise<void> {
+    let last = '';
+    let same = 0;
+    let polls = 0;
+    let first: Set<string> | null = null;
+    while (same < SETTLE_SAME && polls < SETTLE_MAX_POLLS) {
+      if (polls > 0) await this.sleep(10_000);
+      polls++;
+      const r = await this.d.runner.shell(this.serial, ['pm', 'list', 'packages', '--user', '0'], { timeoutMs: 30_000 });
+      if (r.code !== 0 || r.timedOut) continue;
+      const pkgs = r.stdout.split(/\r?\n/).map((l) => l.trim().replace(/^package:/, '')).filter(Boolean).sort();
+      first ??= new Set(pkgs);
+      const sig = pkgs.join(',');
+      same = sig === last ? same + 1 : 1;
+      last = sig;
+    }
+    const arrived = last ? last.split(',').filter((x) => first !== null && !first.has(x)) : [];
+    this.raw.push(redact(same >= SETTLE_SAME
+      ? `[home] apps settled (${polls} reading(s), ${arrived.length} arrived meanwhile${arrived.length ? `: ${arrived.slice(0, 12).join(', ')}` : ''})`
+      : `[home] apps still arriving after ${polls} readings (${arrived.length} arrived)`).slice(0, 400));
+  }
+
   private async waitRequiredApps(): Promise<void> {
     const wanted = [...new Set(this.appLabels.map((l) => l.packageName))].filter((p) => PACKAGE_RE.test(p) && !this.appsFailedPkgs.has(p));
     let missing = wanted;
@@ -1720,7 +1758,7 @@ export class ProvisionRun {
    * with the packages whose result changed in this pass (16 names per entry, the bound of the route; a resumed step
    * does not repeat them), written when the pass ends, an interrupted one included.
    */
-  private async removeApps(view: AppsView, listed: string[] | null, installs: BenchRequiredAppView[]): Promise<void> {
+  private async removeApps(view: AppsView, listed: string[] | null, installs: BenchRequiredAppView[], late = false): Promise<void> {
     const pkgs = [...new Set((Array.isArray(listed) ? listed : []).filter((p) => typeof p === 'string' && p.length <= 128 && PACKAGE_RE.test(p)))]
       .slice(0, REMOVE_MAX);
     if (!pkgs.length) return;
@@ -1732,6 +1770,8 @@ export class ProvisionRun {
     try {
       for (const pkg of pkgs) {
         const before = this.removeResults.get(pkg);
+        // 1.0.26, the late pass: only the packages absent at the first one (arrived since); nothing counted twice.
+        if (late && before !== undefined) continue;
         let code: AppRemoveCode | null;
         if (pkg === PKG || isNeverRemovedPackage(pkg)) code = 'app_remove_protected';
         else if (required.has(pkg)) code = 'app_remove_required';

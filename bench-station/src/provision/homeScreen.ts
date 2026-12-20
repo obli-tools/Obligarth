@@ -27,8 +27,8 @@ const UI_FILE = '/data/local/tmp/obligarth-ui.xml';
 const WIDGET_4X2_BELOW_DP = 519;
 const WIDGET_SEARCH = 'Horloge%snum';
 /** A failed reading of the screen tried again, at most DUMP_TRIES times DUMP_GAP_MS apart. */
-const DUMP_TRIES = 5;
-const DUMP_GAP_MS = 3000;
+const DUMP_TRIES = 3;
+const DUMP_GAP_MS = 2000;
 const REMOVE_RE = /^(Supprimer|Remove)\b/;
 
 export interface UiNode { text: string; id: string; cls: string; desc: string; x1: number; y1: number; x2: number; y2: number }
@@ -163,7 +163,6 @@ export class HomeScreen {
   private W = 1080;
   private H = 2340;
   private dp = 2.8125;
-  private anims: string[] = [];
 
   constructor(private readonly d: HomeDeps) {}
 
@@ -239,21 +238,30 @@ export class HomeScreen {
       this.d.log('[home] the screen is locked: the Home screen is left as it is');
       return false;
     }
-    const a = await this.run('settings get global animator_duration_scale; settings get global transition_animation_scale; settings get global window_animation_scale');
-    this.anims = a.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(0, 3);
-    await this.run('settings put global animator_duration_scale 0; settings put global transition_animation_scale 0; settings put global window_animation_scale 0');
+    // 1.0.26: the animations left as they are (the gestures were validated on an A17 with them, 20/12/2026).
     await this.home();
     return true;
   }
 
   async restore(): Promise<void> {
-    const keys = ['animator_duration_scale', 'transition_animation_scale', 'window_animation_scale'];
-    const cmds = keys.map((k, i) => {
-      const v = this.anims[i];
-      return v && /^\d+(\.\d+)?$/.test(v) ? `settings put global ${k} ${v}` : `settings delete global ${k}`;
-    });
-    await this.run(cmds.join('; '));
     await this.run('input keyevent KEYCODE_HOME');
+  }
+
+  /** The Home screen on its default page, read at rest (HOME again while another page or another screen shows), or null
+   *  after three tries (what showed written in the raw log). */
+  private async defaultPage(): Promise<UiNode[] | null> {
+    let seen = 'nothing read';
+    for (let i = 0; i < 3; i++) {
+      await this.home();
+      const nodes = await this.dump();
+      if (!nodes) { seen = 'nothing read'; continue; }
+      const page = nodes.find((n) => /\bPage\s+\d+\s+(?:sur|of)\s+\d+/i.test(n.desc) && n.cls === 'android.widget.LinearLayout');
+      if (nodes.some((n) => n.id.endsWith(':id/wsCellLayout')) && (!page || /défaut|default/i.test(page.desc))) return nodes;
+      seen = page ? page.desc.slice(0, 80) : [...new Set(nodes.map((n) => n.id.split('/').pop()).filter(Boolean))].slice(0, 6).join(', ');
+      await this.d.sleep(1500);
+    }
+    this.d.log(`[home] the default page of the Home screen not shown (${seen})`);
+    return null;
   }
 
   private onDefaultPage(nodes: UiNode[], label: string): boolean {
@@ -265,27 +273,45 @@ export class HomeScreen {
 
   /** The icon in the Apps screen: opened from home, back to its first page, then page by page. */
   private async findInDrawer(label: string): Promise<UiNode | null> {
+    // 1.0.26: opened again when the first swipe did not show it; what each page showed written when the label is not found.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const hit = await this.searchDrawer(label);
+      if (hit !== undefined) return hit;
+    }
+    this.d.log(`[home] ${label}: the Apps screen did not open`);
+    return null;
+  }
+
+  /** One opening of the Apps screen, its pages read from the first: the icon, null (not there), undefined (not opened). */
+  private async searchDrawer(label: string): Promise<UiNode | null | undefined> {
     const { W, H } = this;
     await this.home();
     await this.run(`input swipe ${W / 2} ${Math.round(H * 0.7)} ${W / 2} ${Math.round(H * 0.2)} 250`);
-    await this.d.sleep(1200);
+    await this.d.sleep(2000);
     for (let i = 0; i < 3; i++) {
       await this.run(`input swipe ${Math.round(W * 0.15)} ${Math.round(H / 2)} ${Math.round(W * 0.85)} ${Math.round(H / 2)} 250`);
-      await this.d.sleep(500);
+      await this.d.sleep(600);
     }
+    await this.d.sleep(800);
     let last = '';
+    const seen: string[] = [];
     for (let p = 0; p < 8; p++) {
       const nodes = await this.dump();
-      if (!nodes || !nodes.some((n) => n.id.endsWith(':id/apps_screen'))) return null;
+      if (!nodes || !nodes.some((n) => n.id.endsWith(':id/apps_screen'))) {
+        if (p === 0) return undefined;
+        break;
+      }
       const icons = nodes.filter((n) => /:id\/(icon_container|folder_icon_container)$/.test(n.id));
       const hit = icons.find((n) => labelOf(n, label));
       if (hit) return hit;
       const sig = icons.map((n) => n.desc).join('|');
-      if (sig === last) return null;
+      if (sig === last) break;
       last = sig;
+      seen.push(`${icons.length}: ${icons.slice(0, 3).map((n) => n.desc).join(', ')}`);
       await this.run(`input swipe ${Math.round(W * 0.85)} ${Math.round(H / 2)} ${Math.round(W * 0.15)} ${Math.round(H / 2)} 250`);
-      await this.d.sleep(700);
+      await this.d.sleep(1000);
     }
+    this.d.log(`[home] ${label}: not in the Apps screen (${seen.join(' / ').slice(0, 300)})`);
     return null;
   }
 
@@ -294,36 +320,26 @@ export class HomeScreen {
     const { W, H } = this;
     const placed: string[] = [];
     for (const label of labels) {
-      await this.home();
-      const page = await this.dump();
-      if (!page) { this.d.log('[home] the Home screen could not be read'); return placed; }
+      const page = await this.defaultPage();
+      if (!page) return placed;
       if (this.onDefaultPage(page, label)) { placed.push(label); continue; }
       // The free cell read on the default page at rest (the drag shows that page, at the same place): the reading in the
       // middle of the drag, when it works, only confirms it.
       const before = gridOf(page);
       const rest = before ? freeCell(before) : null;
-      if (!rest) { this.d.log(`[home] ${label}: no free cell on the first page`); continue; }
-      const icon = await this.findInDrawer(label);
-      if (!icon) { this.d.log(`[home] ${label}: not found in the Apps screen`); continue; }
-      const x = cx(icon);
-      const y = cy(icon);
-      // Long press, then up to the top bar (« Annuler »): the Home screen shows its default page, nothing is hovered while
-      // it is read.
-      const top = Math.round(H * 0.025);
-      await this.run(`input motionevent DOWN ${x} ${y}; sleep 1.2; input motionevent MOVE ${x + 10} ${y - 15}; input motionevent MOVE ${x + 30} ${y - 150}; input motionevent MOVE ${W / 2} ${Math.round(H * 0.15)}; input motionevent MOVE ${W / 2} ${top}; sleep 1.5`);
-      const during = await this.dump(2);
-      const g = during ? gridOf(during) : null;
-      const cell = g ? freeCell(g) : during ? null : rest;
-      if (!cell) {
-        // Dropped on « Annuler »: nothing changes.
-        await this.run(`sleep 0.5; input motionevent UP ${W / 2} ${top}`);
-        this.d.log(`[home] ${label}: no free cell on the first page`);
-        await this.d.sleep(1000);
+      if (!rest) {
+        this.d.log(before ? `[home] ${label}: the first page is full (${before.cols}x${before.rows})` : `[home] ${label}: no grid on the Home screen read`);
         continue;
       }
-      const [tx, ty] = cell;
-      // From the bar straight into the free cell: no occupied cell hovered on the way (a hover pushes what is there).
-      await this.run(`input motionevent MOVE ${tx} ${ty - Math.round(14 * this.dp)}; sleep 1; input motionevent MOVE ${tx} ${ty}; sleep 0.8; input motionevent UP ${tx} ${ty}`);
+      const icon = await this.findInDrawer(label);
+      if (!icon) continue;
+      const x = cx(icon);
+      const y = cy(icon);
+      const [tx, ty] = rest;
+      // 1.0.26, validated on an A17 (20/12/2026): a long press, a small move that starts the drag, then 2 s for One UI to
+      // leave the Apps screen for the default page of the Home screen (a move during that change cancelled the drag
+      // of 1.0.21 to 1.0.25), then straight into the free cell: no occupied cell hovered (a hover pushes what is there).
+      await this.run(`input motionevent DOWN ${x} ${y}; sleep 1.2; input motionevent MOVE ${x + 10} ${y - 15}; sleep 2; input motionevent MOVE ${tx} ${ty - Math.round(14 * this.dp)}; sleep 1.5; input motionevent MOVE ${tx} ${ty}; sleep 1; input motionevent UP ${tx} ${ty}`);
       await this.d.sleep(1500);
       await this.home();
       const after = await this.dump();
@@ -362,7 +378,8 @@ export class HomeScreen {
         }
         await this.run(`input swipe ${cx(copy)} ${cy(copy)} ${cx(copy)} ${cy(copy)} 1200`);
         await this.d.sleep(1000);
-        const menu = await this.dump();
+        // Its menu is read once (One UI blurs the page behind it: uiautomator may never get an idle state there).
+        const menu = await this.dump(1);
         const remove = menu?.find((n) => /:id\/global_option_item$/.test(n.id) && REMOVE_RE.test(n.desc));
         if (!remove) { await this.run('input keyevent KEYCODE_BACK'); this.d.log(`[home] ${copy.desc}: no « Supprimer » on its menu`); return; }
         await this.tap(remove);
