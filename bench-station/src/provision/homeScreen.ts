@@ -429,6 +429,16 @@ export class HomeScreen {
     return ok;
   }
 
+  /** The notifications only (another launcher than Samsung's): the screen woken, the shade cleared. */
+  async clearOnly(): Promise<boolean> {
+    const s = await this.run('wm size');
+    const size = [...s.stdout.matchAll(/size:\s*(\d+)x(\d+)/g)].pop();
+    if (size) { this.W = +size[1]; this.H = +size[2]; }
+    await this.run('input keyevent KEYCODE_WAKEUP');
+    await this.d.sleep(800);
+    return this.clearNotifications();
+  }
+
   /** The shade opened, « Effacer » (com.android.systemui:id/clear_all) pressed, the shade closed. */
   async clearNotifications(): Promise<boolean> {
     await this.run('cmd statusbar expand-notifications');

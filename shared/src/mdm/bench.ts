@@ -333,7 +333,7 @@ export interface BenchAppsListAnswer {
   success: true;
   data: BenchRequiredAppView[];
   removedApps?: string[];
-  /** 1.0.20: the name of EVERY required app of the device (listed or set aside, already installed included), by package
+  /** 1.0.20: the name of every required app of the device due or already installed (listed or not), by package
    *  name, sorted: the station places on the first page of a Samsung Home screen the icons of those on the device that
    *  declare <package>.action.PIN_SHORTCUT, the agent may have installed them before the list was asked. Absent from a
    *  server before the field. */

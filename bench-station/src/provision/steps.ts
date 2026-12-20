@@ -1527,6 +1527,7 @@ export class ProvisionRun {
         await this.flush();
       }
       view.done++;
+      if (code !== 'app_installed') this.appsFailedPkgs.add(app.packageName);
       if (code === 'app_installed') view.installed++;
       else view.failed.push({ name, code });
       this.d.onChange?.();
@@ -1560,7 +1561,7 @@ export class ProvisionRun {
         this.pinned.add(pkg);
         // 1.0.20: One UI puts a pinned shortcut on its second page; its icon is dragged onto the first one instead
         // (arrangeHome), by the label of the app.
-        if (samsung === null) samsung = (await this.homePackageOnce()) === SAMSUNG_LAUNCHER;
+        if (samsung === null) samsung = await this.samsungLauncherPresent();
         const label = String(app.label ?? '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 100);
         if (samsung) {
           if (label && !this.homeLabels.includes(label)) this.homeLabels.push(label);
@@ -1584,6 +1585,8 @@ export class ProvisionRun {
    *  before the list was asked are not in it, their icons are placed all the same (arrangeHome). */
   private appLabels: Array<{ packageName: string; label: string }> = [];
   private homeArranged = false;
+  /** The packages the bench failed to install in this card (not waited for by waitRequiredApps). */
+  private appsFailedPkgs = new Set<string>();
   private stayOnSet = false;
 
   /**
@@ -1618,7 +1621,18 @@ export class ProvisionRun {
     if (this.homeArranged) return;
     this.homeArranged = true;
     try {
-      if ((await this.homePackageOnce()) !== SAMSUNG_LAUNCHER) return;
+      await this.waitRequiredApps();
+      const home = new HomeScreen({
+        sh: (argv, timeoutMs) => this.d.runner.shell(this.serial, argv, { timeoutMs }),
+        sleep: this.sleep,
+        log: (line) => { this.raw.push(redact(line).slice(0, 400)); if (this.raw.length > 400) this.raw.splice(0, this.raw.length - 400); },
+      });
+      if (!(await this.samsungLauncherPresent()) || !(await this.samsungHomeNow())) {
+        // Another launcher (or the agent's kiosk): no gesture on it; the notifications all the same.
+        const cleared = await home.clearOnly();
+        this.raw.push(`[home] not the Samsung Home screen: notifications ${cleared ? 'cleared' : 'left'}`);
+        return;
+      }
       // The required apps not in the list (already on the device: installed by the agent, or earlier) that declare the
       // shortcut: their icons too. resolve-activity answers only for a package installed.
       for (const { packageName: pkg, label: raw } of this.appLabels.slice(0, 50)) {
@@ -1628,11 +1642,6 @@ export class ProvisionRun {
         const r = await this.sh(['cmd', 'package', 'resolve-activity', '--brief', '-a', `${pkg}.action.PIN_SHORTCUT`, pkg]);
         if (r.code === 0 && !r.timedOut && parseResolvedActivity(r.stdout) === pkg && label && !this.homeLabels.includes(label)) this.homeLabels.push(label);
       }
-      const home = new HomeScreen({
-        sh: (argv, timeoutMs) => this.d.runner.shell(this.serial, argv, { timeoutMs }),
-        sleep: this.sleep,
-        log: (line) => { this.raw.push(redact(line).slice(0, 400)); if (this.raw.length > 400) this.raw.splice(0, this.raw.length - 400); },
-      });
       const labels = [...this.homeLabels, CLOCK_LABELS[0]];
       this.raw.push(redact(`[home] first page asked: ${labels.join(', ')}`).slice(0, 400));
       const r = await home.arrange(labels);
@@ -1657,14 +1666,46 @@ export class ProvisionRun {
    *  the names the station protects stay the guard then. */
   private async homePackage(): Promise<string | null> {
     const r = await this.sh(['cmd', 'package', 'resolve-activity', '--brief', '-a', 'android.intent.action.MAIN', '-c', 'android.intent.category.HOME']);
-    this.homeRead = r.code === 0 && !r.timedOut ? parseResolvedActivity(r.stdout) : null;
-    return this.homeRead;
+    return r.code === 0 && !r.timedOut ? parseResolvedActivity(r.stdout) : null;
   }
 
-  /** The last reading of homePackage in this card (undefined: none yet); the Home screen steps read it once. */
-  private homeRead: string | null | undefined = undefined;
-  private async homePackageOnce(): Promise<string | null> {
-    return this.homeRead !== undefined ? this.homeRead : this.homePackage();
+  /** 1.0.22: is the Samsung launcher (One UI Home) on the device? Never the default Home read early in the card: just
+   *  after it became owner, the agent drops the choice of a launcher for an instant (KioskController.resetHomeChoice), a
+   *  reading then answered « no default » and 1.0.21 asked the technician to pin the shortcut, gestures skipped. */
+  private async samsungLauncherPresent(): Promise<boolean> {
+    const r = await this.d.runner.shell(this.serial, ['pm', 'list', 'packages', '--user', '0', SAMSUNG_LAUNCHER], { timeoutMs: 30_000 });
+    return r.code === 0 && !r.timedOut && r.stdout.split(/\r?\n/).some((l) => l.trim() === `package:${SAMSUNG_LAUNCHER}`);
+  }
+
+  /** The Samsung launcher is the default Home NOW, read again a few times 3 s apart (see samsungLauncherPresent). */
+  private async samsungHomeNow(): Promise<boolean> {
+    for (let i = 0; i < 4; i++) {
+      if (i > 0) await this.sleep(3_000);
+      if ((await this.homePackage()) === SAMSUNG_LAUNCHER) return true;
+    }
+    return false;
+  }
+
+  /**
+   * 1.0.22, owner request of 20/12/2026: the Home screen arranged and the notifications cleared only once every required
+   * app of the device is on it (the agent become owner installs some itself, after the list of the bench, and posts its
+   * notifications as it goes): at most 5 minutes, polled every 5 s, then 15 s for the last notifications. The apps the
+   * bench failed to install are not waited for. Written in the raw log.
+   */
+  private async waitRequiredApps(): Promise<void> {
+    const wanted = [...new Set(this.appLabels.map((l) => l.packageName))].filter((p) => PACKAGE_RE.test(p) && !this.appsFailedPkgs.has(p));
+    let missing = wanted;
+    let polls = 0;
+    while (missing.length > 0 && polls < 60) {
+      if (polls > 0) await this.sleep(5_000);
+      polls++;
+      const r = await this.d.runner.shell(this.serial, ['pm', 'list', 'packages', '--user', '0'], { timeoutMs: 30_000 });
+      if (r.code !== 0 || r.timedOut) continue;
+      const have = new Set(r.stdout.split(/\r?\n/).map((l) => l.trim().replace(/^package:/, '')));
+      missing = wanted.filter((p) => !have.has(p));
+    }
+    this.raw.push(redact(missing.length ? `[home] required apps still missing after the wait: ${missing.join(', ')}` : `[home] required apps all on the device (${wanted.length}, ${polls} reading(s))`).slice(0, 400));
+    await this.sleep(15_000);
   }
 
   /**

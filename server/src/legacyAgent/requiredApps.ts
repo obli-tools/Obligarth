@@ -579,8 +579,8 @@ export interface BenchRequiredApp {
 }
 
 /** The required apps the bench installs on one bridge device (in the caller's database context: the tenant's), by
- *  package name; the count of those set aside; and (1.0.20) the name of every required app of the device available to
- *  it, set aside or not, already installed included (the station places their icons on the Home screen). */
+ *  package name; the count of those set aside; and (1.0.20) the name of every required app of the device due or already
+ *  installed (the station waits for them, then places their icons on the Home screen). */
 export async function benchRequiredApps(tenantId: number, deviceId: number): Promise<{ items: BenchRequiredApp[]; setAside: number; labels: Array<{ packageName: string; label: string }> }> {
   const f = await db.transaction((trx) => loadFacts(trx, tenantId, [deviceId]));
   const restricted = f.pairs.length > 0 && (await restrictedDevices(tenantId, [deviceId])).has(deviceId);
@@ -589,9 +589,13 @@ export async function benchRequiredApps(tenantId: number, deviceId: number): Pro
   let setAside = 0;
   for (const p of f.pairs) {
     if (p.availability !== 'available' || !p.entry) { setAside++; continue; }
+    const decision = benchAppDecision(factsOf(f, p), restricted);
+    // 1.0.22: only the apps due or already installed (the station waits for them before the Home screen).
     const label = typeof p.pkg?.label === 'string' ? p.pkg.label.trim().slice(0, 100) : '';
-    if (p.pkg && p.pkg.package_name === p.entry.packageName && label && !labels.has(p.entry.packageName)) labels.set(p.entry.packageName, label);
-    if (benchAppDecision(factsOf(f, p), restricted) !== 'due' || !p.pkg) { setAside++; continue; }
+    if ((decision === 'due' || decision === 'installed') && p.pkg && p.pkg.package_name === p.entry.packageName && label && !labels.has(p.entry.packageName)) {
+      labels.set(p.entry.packageName, label);
+    }
+    if (decision !== 'due' || !p.pkg) { setAside++; continue; }
     items.push({
       packageId: String(p.pkg.id).toLowerCase(), packageName: p.pkg.package_name, versionCode: Number(p.pkg.version_code),
       versionName: p.pkg.version_name ?? null, sha256: String(p.pkg.sha256).trim(), size: Number(p.pkg.size_bytes),
