@@ -128,8 +128,10 @@ router.post('/enrol/begin', async (req: Request, res: Response, next: NextFuncti
     }
 
     // 6 (SSO account, lot O §4.10). Instead of password + code: a fresh
-    //    Obligate re-authentication of this session (password + OTP forced by
-    //    Obligate, amr 'otp', auth time after the request — checked by
+    //    Obligate re-authentication of this session (a second factor forced by
+    //    Obligate: amr with 'mfa', 'otp', or a passkey / security key 'swk' /
+    //    'hwk' with 'user' or 'pwd' — obligateAmrHasSecondFactor —, auth time
+    //    after the request — checked by
     //    /auth/callback), less than 5 min old. Single use: one
     //    re-authentication opens one ticket. The Obligate MFA epoch read then
     //    must still be the current one (read uncached, fail closed); the

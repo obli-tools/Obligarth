@@ -420,7 +420,7 @@ export interface ObligateUserAssertion {
   linkedLocalUserId: number | null;
   /** Lot O (O4): when the Obligate session that issued the code authenticated (unix s). */
   authTime?: number | null;
-  /** Lot O (O4): how (RFC 8176): ['pwd'] or ['pwd', 'otp']. */
+  /** Lot O (O4): how (RFC 8176), e.g. ['pwd'], ['pwd', 'otp'], ['swk', 'user'], ['pwd', 'hwk', 'user'], with 'mfa' from Obligate 0.1.88 (obligateAmrHasSecondFactor). */
   amr?: string[];
   preferences?: {
     preferredTheme?: string;

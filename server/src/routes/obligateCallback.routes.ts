@@ -17,6 +17,7 @@ import { obligateTenantSync, parseTenantUpsert } from '../services/obligateTenan
 import { forgetSessionUser } from '../middleware/sessionUserGuard';
 import { clientAddress } from '../utils/clientIp';
 import { logger } from '../utils/logger';
+import { obligateAmrHasSecondFactor } from '../utils/obligateAmr';
 import { MASTER_TENANT_ID, isMasterTenant } from '@obligarth/shared';
 import { permissionService } from '../services/permission.service';
 
@@ -203,7 +204,7 @@ async function reauthAudit(req: Request, action: string, details: Record<string,
 /**
  * /auth/callback with a pending re-authentication: checks the assertion
  * (same Obligate identity as the signed-in og_ account, authTime after the
- * request, amr with 'otp'), reads the MFA epoch uncached (fail closed), then
+ * request, amr proving a second factor: obligateAmrHasSecondFactor), reads the MFA epoch uncached (fail closed), then
  * sets ssoReauthAt / ssoReauthEpoch / ssoReauthCv on THIS session. Never
  * provisions, never changes the session's user or id.
  */
@@ -246,7 +247,7 @@ async function completeReauth(
     await fail('stale_auth');
     return;
   }
-  if (!Array.isArray(assertion.amr) || !assertion.amr.includes('otp')) { await fail('no_otp'); return; }
+  if (!obligateAmrHasSecondFactor(assertion.amr)) { await fail('no_otp'); return; }
   if (!(await obligateService.lotOSupported())) { await fail('unsupported'); return; }
   const epoch = await obligateService.getMfaEpoch(pending.foreignId, { fresh: true });
   if (!epoch || !epoch.active) { await fail('verifier_unavailable'); return; }
@@ -255,11 +256,11 @@ async function completeReauth(
   req.session.ssoReauthAt = Date.now();
   req.session.ssoReauthEpoch = epoch.mfaEpoch;
   req.session.ssoReauthCv = Number(user.credential_version);
-  // A full Obligate authentication (password + OTP) lifts the step-up code
-  // lock, like a full sign-in (§6.8).
+  // A full Obligate authentication (a second factor proved: OTP, passkey or
+  // security key) lifts the step-up code lock, like a full sign-in (§6.8).
   const { clearCodeThrottle } = await import('../services/deviceKey/stepUpProof');
   await clearCodeThrottle(userId);
-  await reauthAudit(req, 'sso.reauth', { obligateUserId: pending.foreignId, amr: assertion.amr.filter((m) => typeof m === 'string').slice(0, 8) });
+  await reauthAudit(req, 'sso.reauth', { obligateUserId: pending.foreignId, amr: (assertion.amr ?? []).filter((m) => typeof m === 'string').slice(0, 8) });
   finish(reauthResultUrl(returnTo, 'ok'));
 }
 
